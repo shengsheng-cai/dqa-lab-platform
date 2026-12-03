@@ -11,6 +11,7 @@ import SafetyChecklist from "./components/sop/SafetyChecklist";
 import "./SOPPage.css";
 import { DEVICE_IDS, ACTIVE_STATUSES, IDLE_STATUS, FINISHING_STATUS, EMERGENCY_STATUS, deviceScheduleNote } from "./constants";
 import ConfirmModal from "./components/ConfirmModal";
+import { reachedTriggers } from "./utils/autoSteps";
 import { buildExecutionPayload } from "./utils/executionPayload";
 import { conditionProgress, isWaitingForConfirm } from "./utils/scheduleProgress";
 import { ListState } from "./components/ListState";
@@ -339,29 +340,20 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
     pendingDwellTriggersRef.current = [];
   }, [selectedDevice]); // eslint-disable-line
 
-  // 載入已執行中設備時，根據當前 sim_phase 恢復自動步驟狀態
+  // 載入已執行中設備時，根據當前 sim_phase 與已完成圈數恢復自動步驟狀態
   useEffect(() => {
     const curDs = deviceStatesRef.current[selectedDevice];
     if (!curDs?.activeSop) return;
     // FINISHING 不恢復：正常停止後 active_sop_json 尚未清除會導致誤觸發
     if (!ACTIVE_STATUSES.includes(allDevices[selectedDevice]?.status)) return;
 
-    const phase = simPhase;
-    const cycle = simCycle;
     const steps = curDs.activeSop.steps || [];
-    const totalCycles = curDs.activeSop.cycles || 1;
-    const firedTriggers = new Set();
-
-    if (phase && phase !== "idle") firedTriggers.add("first_ramp");
-    if (["dwell_high", "ramp_to_low2", "dwell_low", "ramp_to_ambient"].includes(phase)) firedTriggers.add("first_dwell");
-    if (["dwell_low", "ramp_to_ambient"].includes(phase)) firedTriggers.add("second_dwell");
-    if (phase === "ramp_to_ambient") firedTriggers.add("complete");
-    if (cycle >= Math.ceil(totalCycles / 2)) firedTriggers.add("cycle_half");
-    // dwell_half_fired 是瞬時 flag（dwell 結束後會被後端重置為 false），
-    // 所以還要看 sim_phase 是否已跨過第一個 dwell。
-    if (dwellHalfFired || ["ramp_to_low2", "dwell_low", "ramp_to_ambient"].includes(phase)) {
-      firedTriggers.add("dwell_half");
-    }
+    const firedTriggers = reachedTriggers({
+      phase: simPhase,
+      cycle: simCycle,
+      totalCycles: curDs.activeSop.cycles || 1,
+      dwellHalfFired,
+    });
 
     const newCompleted = {};
     steps.forEach((s) => {
