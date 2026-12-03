@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from .models import SessionLocal, DeviceData, ErrorLog, SopExecution, DeviceBlockedPeriod
 from .line import push_message
 from .utils import (
-    _now_utc, _now_utc_naive, parse_iso_utc, device_free_at,
+    _now_utc, _now_utc_naive, parse_iso_utc, device_free_at, round_reading,
 )
 from .auth import require_admin, current_user
 from .audit_log import log_audit
@@ -167,7 +167,7 @@ def build_device_list(cache: dict) -> list:
         result.append({
             "device_id": device_id,
             "status": item.get("status", "OFFLINE"),
-            "temperature": item.get("temperature", 0.0),
+            "temperature": round_reading(item.get("temperature", 0.0)),
             "humidity": item.get("humidity", 0.0),
             "running_sop_name": item.get("running_sop_name", "STANDBY"),
             "description": _make_description(
@@ -316,7 +316,7 @@ def _record_emergency_stop(db, device_id: str, device: dict, user_id, role):
             error_type="EMERGENCY",
             sop_id=device.get("running_sop_id"),
             sop_name=device.get("running_sop_name"),
-            temperature=device.get("temperature"),
+            temperature=round_reading(device.get("temperature")),
             humidity=device.get("humidity"),
             note=f"操作人員觸發緊急停止（{operator}）",
             completed_steps=device.get("completed_steps", 0),

@@ -135,6 +135,14 @@ def total_pause_seconds(item: dict, now: datetime.datetime) -> float:
     return seconds
 
 
+def round_reading(value: Optional[float]) -> Optional[float]:
+    """溫度要顯示或存檔時才進位到小數兩位；沒有讀值就維持 None。
+
+    模擬器內部保留完整數值（逐秒進位會累積成速率偏差），所以每個往外送的出口都要過這支。
+    """
+    return None if value is None else round(value, 2)
+
+
 def ramp_rate_from_sop(active_sop_json) -> float:
     """從 active_sop_json 取升降溫速率（°C/min）；取不到或不是正數時退回 1.0。
 

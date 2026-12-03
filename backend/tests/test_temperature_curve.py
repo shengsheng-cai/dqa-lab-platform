@@ -8,11 +8,18 @@ T-12: curve_total_minutes 單一時長來源測試
 2. 直接驅動 simulator 的相位機到 done，證明「預估 == 模擬器實際跑完的時間」——
    特別是以前會分岔的「單溫 + cycles>1」，模擬器只 dwell 一次，預估也必須只算一次。
 """
+import asyncio
 import datetime
+import json
 
+import pytest
+
+from app import simulator
 from app.constants import AMBIENT_TEMP, STABILIZATION_MINUTES
-from app.simulator import _SimParams, _advance_sim_phase
-from app.utils import curve_total_minutes
+from app.simulator import (
+    _SimParams, _advance_sim_phase, _sim_handle_finishing, _sim_handle_running,
+)
+from app.utils import curve_total_minutes, finishing_end
 
 UTC = datetime.timezone.utc
 
@@ -162,3 +169,56 @@ def test_dwell_timer_ignores_pause_gap():
 
     # 恢復後只該累加這一個 tick，不該把暫停那 1 小時算進 dwell
     assert dwell_elapsed["CH-T_high"] < 2 * tick
+
+
+# ── 每秒更新的外層：溫度存回去再讀出來，不得把速率帶歪 ─────────────────────────
+#
+# 上面的測試直接驅動相位機，繞過了「每秒把溫度寫回狀態」那一層。那層曾經逐秒進位到
+# 小數兩位：2°C/min 每秒要走 0.0333 卻只走 0.03，整段慢一成；1°C/min 反而快兩成。
+# 速率都是除得盡與除不盡混著放；3°C/min 每秒剛好 0.05，進位不進位都一樣，是對照組。
+
+_RATES = [0.5, 1.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("rate", _RATES)
+def test_running_ramp_keeps_set_rate(monkeypatch, rate):
+    """測試中：逐秒更新跑完整條曲線，時間要等於畫面上的預估。"""
+    sop = {"high_temperature": 85.0, "low_temperature": -40.0, "dwell_time_hours": 0.1, "cycles": 2}
+    monkeypatch.setattr(simulator, "get_standard", lambda _id: sop)
+    monkeypatch.setattr(simulator, "get_ramp_rate", lambda _id: rate)
+
+    async def run() -> float:
+        item = {"temperature": AMBIENT_TEMP, "sim_phase": "idle", "sim_cycle": 0, "standard_id": "x"}
+        dwell_start: dict = {}
+        dwell_elapsed: dict = {}
+        now = datetime.datetime(2024, 1, 1)
+        for second in range(1, 1_000_000):
+            await _sim_handle_running("CH-TEST", item, now, dwell_start, dwell_elapsed, 1.0)
+            now += datetime.timedelta(seconds=1)
+            if item["sim_phase"] == "done":
+                return second / 60.0
+        raise AssertionError("模擬器沒有跑到 done")
+
+    est = STABILIZATION_MINUTES + curve_total_minutes(
+        rate, sop["dwell_time_hours"] * 60.0, sop["cycles"],
+        sop["high_temperature"], sop["low_temperature"],
+    )
+    # 每段升降溫在距離目標 0.1°C 內就算抵達，所以會略早一點，跟速率成反比
+    assert abs(asyncio.run(run()) - est) < 1.0 + 6 * 0.1 / rate
+
+
+@pytest.mark.parametrize("rate", _RATES)
+@pytest.mark.parametrize("start_temp", [85.0, -40.0])
+def test_finishing_ramp_keeps_set_rate(rate, start_temp):
+    """降溫收尾：實際花的時間要等於「還要降多久」的估算。"""
+    sop_json = json.dumps({"ramp_rate": rate})
+    item = {"temperature": start_temp, "active_sop_json": sop_json}
+    now = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+    est = (finishing_end(item, now) - now).total_seconds() / 60.0
+
+    second = next(
+        s for s in range(1, 1_000_000)
+        if _sim_handle_finishing(item, item["temperature"], 50.0, 1.0)
+    )
+    # 距離常溫 0.5°C 內就收尾，所以會早 0.5 / rate 分鐘
+    assert abs(second / 60.0 - (est - 0.5 / rate)) < 0.5

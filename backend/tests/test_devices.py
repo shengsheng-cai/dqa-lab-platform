@@ -7,7 +7,11 @@ import datetime
 import json
 from unittest.mock import patch
 
-from app.devices import _make_description, _calc_estimated_end_at
+from app import simulator
+from app.devices import (
+    _calc_estimated_end_at, _make_description, _record_emergency_stop, build_device_list,
+)
+from app.models import DeviceData, ErrorLog
 
 UTC = datetime.timezone.utc
 
@@ -107,3 +111,36 @@ def test_calc_end_at_finishing_returns_future():
     assert result is not None
     actual = datetime.datetime.fromisoformat(result)
     assert actual > fake_now
+
+
+# ── 溫度的出口：內部保留完整數值，往外送的一律最多兩位小數 ────────────────────
+
+_RAW_TEMP = 50.383333333333
+
+
+def test_device_list_rounds_temperature(patched_session):
+    """設備卡直接印這個值，沒進位會顯示一長串小數"""
+    with patched_session("app.devices", "app.schedule_service"):
+        devices = build_device_list({"CH-01": {"status": "RUNNING", "temperature": _RAW_TEMP}})
+    assert devices[0]["temperature"] == 50.38
+
+
+def test_sensor_record_rounds_temperature(patched_session):
+    with patched_session("app.simulator") as Session:
+        simulator._record_device_data(
+            "CH-01", {"temperature": _RAW_TEMP, "humidity": 50.0}, datetime.datetime(2024, 1, 1)
+        )
+        with Session() as session:
+            assert session.query(DeviceData).one().temperature == 50.38
+
+
+def test_emergency_log_rounds_temperature(db):
+    _record_emergency_stop(db, "CH-01", {"temperature": _RAW_TEMP}, None, "admin")
+    db.flush()
+    assert db.query(ErrorLog).one().temperature == 50.38
+
+
+def test_emergency_log_accepts_missing_temperature(db):
+    _record_emergency_stop(db, "CH-01", {}, None, "admin")
+    db.flush()
+    assert db.query(ErrorLog).one().temperature is None

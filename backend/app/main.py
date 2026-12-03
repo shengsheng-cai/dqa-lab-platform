@@ -32,6 +32,7 @@ from .devices import router as devices_router
 from .audit import router as audit_router
 from .devices_maintenance import router as devices_maintenance_router
 from .ws import router as ws_router, broadcast_loop
+from .utils import round_reading
 import httpx as _httpx
 import logging
 from collections.abc import Awaitable
@@ -194,7 +195,7 @@ async def lifespan(app: FastAPI):
     for device_id, item in states.items():
         logger.info(
             f"[{device_id}] 恢復狀態：{item.get('status')}，"
-            f"溫度：{item.get('temperature')}°C"
+            f"溫度：{round_reading(item.get('temperature'))}°C"
         )
 
     app.state.background_tasks = {}

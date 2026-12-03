@@ -8,7 +8,7 @@ from typing import Optional
 
 from .models import SessionLocal, DeviceData, SopExecution
 from .standards import get_ramp_rate, get_standard
-from .utils import _now_utc_naive, ramp_rate_from_sop
+from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading
 from . import device_state
 from .schedule_service import advance_running_condition, running_schedule_info
 from .constants import AMBIENT_TEMP, AMBIENT_HUMIDITY, STABILIZATION_MINUTES
@@ -234,7 +234,9 @@ async def _sim_handle_running(
         ),
     )
 
-    item["temperature"] = round(new_temp, 2)
+    # 這裡不進位：每秒只變化零點零幾度，逐秒四捨五入會把誤差一路累積成速率偏差，
+    # 實際曲線就跟設定值與結束時間的估算分開了。要給人看或存檔時才用 round_reading
+    item["temperature"] = new_temp
     _update_humidity(item, target_humi, new_temp, item.get("humidity", AMBIENT_HUMIDITY))
 
 
@@ -250,9 +252,8 @@ def _sim_handle_finishing(
 
     diff = AMBIENT_TEMP - current_temp
     if abs(diff) > 0.5:
-        item["temperature"] = round(
-            current_temp + (finishing_ramp if diff > 0 else -finishing_ramp), 2
-        )
+        # 同 _sim_handle_running：逐秒進位會讓實際降溫時間偏離估算
+        item["temperature"] = current_temp + (finishing_ramp if diff > 0 else -finishing_ramp)
         completed = False
     else:
         item["temperature"] = AMBIENT_TEMP
@@ -289,7 +290,7 @@ def _record_device_data(
     with SessionLocal() as db:
         db.add(DeviceData(
             device_id=device_id,
-            temperature=item["temperature"],
+            temperature=round_reading(item["temperature"]),
             humidity=item.get("humidity", AMBIENT_HUMIDITY),
             timestamp=now,
         ))
