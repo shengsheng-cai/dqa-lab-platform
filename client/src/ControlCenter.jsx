@@ -214,7 +214,7 @@ export default function ControlCenter({ role, displayName, onLogout }) {
   const [recordsSubTab, setRecordsSubTab] = useState("errors");
   const [sensorModalDevice, setSensorModalDevice] = useState(null);
   const [calibrationStatusMap, setCalibrationStatusMap] = useState({});
-  const [usersSummary, setUsersSummary] = useState({ admin: 0, validTokens: 0 });
+  const [usersSummary, setUsersSummary] = useState({ admin: null, validTokens: null });
   const [usersSummaryError, setUsersSummaryError] = useState("");
   const [runtimeWarnings, setRuntimeWarnings] = useState([]);
   // 預設當成可用：讀不到 runtime-info 時寧可讓人送出後看後端的實話，

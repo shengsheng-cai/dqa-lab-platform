@@ -7,6 +7,7 @@ import { UnknownStat } from "../ListState";
  * 表格已經更新、toast 也說成功了，左欄的數字卻要等最多 60 秒才跟上。
  */
 export default function UsersSummaryPanel({ summary, loadError }) {
+  // 數字是 null 代表還沒讀到，要顯示「…」：寫 0 看起來像一個也沒有
   const items = [
     { label: "管理者", value: summary.admin, color: "#cdd9e5" },
     { label: "有效 Token", value: summary.validTokens, color: summary.validTokens > 0 ? "#3fb950" : "#8b949e" },
@@ -20,7 +21,7 @@ export default function UsersSummaryPanel({ summary, loadError }) {
           {loadError ? (
             <UnknownStat label={label} error={loadError} style={{ fontSize: 14, fontWeight: 700 }} />
           ) : (
-            <span style={{ fontSize: 18, fontWeight: 700, color }}>{value}</span>
+            <span style={{ fontSize: 18, fontWeight: 700, color }}>{value ?? "…"}</span>
           )}
         </div>
       ))}

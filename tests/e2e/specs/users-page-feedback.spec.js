@@ -233,6 +233,11 @@ test("刪除人員的成功與失敗都要說出是誰，失敗還要留在原�
 // 這條刻意不等、也不重新整理頁面：要驗的就是「不靠輪詢也會變」。60 秒遠大於
 // Playwright 的預設等待，所以真的退回輪詢版本的話這條會逾時紅掉。
 test("生成與撤銷訪客 Token 之後，左欄的有效 Token 數要立刻跟上", async ({ page }) => {
+  // 故意讓清單讀得慢：還沒讀到時左欄若寫 0，下面就會把 0 當成起始值（在較慢的 CI 上發生過）
+  await page.route("**/api/auth/demo-tokens", async (route) => {
+    if (route.request().method() === "GET") await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
   await loginAsAdmin(page);
   await page.getByRole("button", { name: "人員管理" }).click();
   await expect(page.getByRole("button", { name: "+ 生成" })).toBeVisible();
