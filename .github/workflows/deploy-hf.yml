@@ -24,6 +24,10 @@ jobs:
           git checkout --orphan hf-deploy
           git rm --cached -r . --quiet
 
+          # HF 靠 README 開頭的設定決定怎麼啟動，GitHub 首頁會把它畫成表格，所以只在部署時接上
+          cat .github/hf-header.md README.md > README.hf
+          mv README.hf README.md
+
           # 重新暫存全部，排除大檔
           git add .
           git rm --cached docs/ -r --ignore-unmatch --quiet

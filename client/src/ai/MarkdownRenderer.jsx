@@ -1,4 +1,4 @@
-import { cleanText } from "./markdownUtils";
+import { cleanText, parseMarkdownLine } from "./markdownUtils";
 import { fontMono } from "../styles/common";
 
 function inlineMarkdown(text) {
@@ -11,7 +11,7 @@ function inlineMarkdown(text) {
     if (match.index > last) parts.push(text.slice(last, match.index));
     if (match[2]) {
       parts.push(
-        <strong key={idx++} style={{ color: "#cdd9e5" }}>
+        <strong key={idx++}>
           {match[2]}
         </strong>,
       );
@@ -29,50 +29,39 @@ function inlineMarkdown(text) {
 }
 
 export default function MarkdownRenderer({ text }) {
-  const lines = cleanText(text).split("\n");
-  const elements = [];
-  lines.forEach((line, i) => {
-    if (line.startsWith("### ")) {
-      elements.push(
-        <h3 key={i} style={S.h3}>
-          {line.slice(4)}
-        </h3>,
-      );
-    } else if (line.startsWith("## ")) {
-      elements.push(
-        <h2 key={i} style={S.h2}>
-          {line.slice(3)}
-        </h2>,
-      );
-    } else if (line.startsWith("# ")) {
-      elements.push(
-        <h1 key={i} style={S.h1}>
-          {line.slice(2)}
-        </h1>,
-      );
-    } else if (line.startsWith("- ") || line.startsWith("* ")) {
-      elements.push(
-        <div key={i} style={S.listItem}>
-          <span style={S.bullet}>▸</span>
-          <span>{inlineMarkdown(line.slice(2))}</span>
-        </div>,
-      );
-    } else if (/^\d+[.、]\s*/.test(line)) {
-      const m = line.match(/^(\d+)[.、]\s*(.*)$/);
-      elements.push(
-        <div key={i} style={S.listItem}>
-          <span style={S.numBullet}>{m[1]}.</span>
-          <span>{inlineMarkdown(m[2])}</span>
-        </div>,
-      );
-    } else if (line.trim() === "") {
-      elements.push(<div key={i} style={{ height: 8 }} />);
-    } else {
-      elements.push(
-        <p key={i} style={S.p}>
-          {inlineMarkdown(line)}
-        </p>,
-      );
+  const elements = cleanText(text).split("\n").map((line, i) => {
+    const block = parseMarkdownLine(line);
+    switch (block.type) {
+      case "h1":
+      case "h2":
+      case "h3": {
+        const Heading = block.type;
+        return (
+          <Heading key={i} style={S[block.type]}>
+            {inlineMarkdown(block.text)}
+          </Heading>
+        );
+      }
+      case "bullet":
+      case "number":
+        return (
+          <div key={i} style={block.nested ? { ...S.listItem, marginLeft: 18 } : S.listItem}>
+            {block.type === "number" ? (
+              <span style={S.numBullet}>{block.num}.</span>
+            ) : (
+              <span style={S.bullet}>▸</span>
+            )}
+            <span>{inlineMarkdown(block.text)}</span>
+          </div>
+        );
+      case "blank":
+        return <div key={i} style={{ height: 8 }} />;
+      default:
+        return (
+          <p key={i} style={S.p}>
+            {inlineMarkdown(block.text)}
+          </p>
+        );
     }
   });
   return <>{elements}</>;
@@ -87,6 +76,7 @@ const S = {
     display: "flex",
     gap: 8,
     margin: "3px 0",
+    color: "#cdd9e5",
     alignItems: "flex-start",
   },
   bullet: { color: "#58a6ff", flexShrink: 0, marginTop: 1 },

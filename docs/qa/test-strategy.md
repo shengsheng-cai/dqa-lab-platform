@@ -48,7 +48,8 @@ maintenance constraints, reporting, and cross-module consistency.
 - Real chamber communication, vendor protocols, serial/RS-485 behavior, and
   physical safety validation.
 - Production load, soak, penetration, disaster-recovery, and multi-tenant tests.
-- A full browser/device compatibility matrix.
+- A full browser/device compatibility matrix. Phone layouts are not supported;
+  only the notice shown on narrow screens is tested.
 - Live Gemini or LINE calls in automated tests.
 - Customer-specific deployment and on-premise infrastructure.
 

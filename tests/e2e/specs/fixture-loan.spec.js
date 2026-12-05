@@ -154,6 +154,11 @@ test("借出明細的入口是找得到、鍵盤也按得動的按鈕", async ({
     await expect(page.getByRole("columnheader", { name: "借用人" })).toBeVisible();
   });
 
+  await test.step("按鈕上的數字比明細多的那幾件，講得出去了哪裡", async () => {
+    // demo 的 M.2 借出 2 件：一件手動借給王工，一件是排程借走的
+    await expect(page.getByText("另有 1 件是排程借用中，請到排程頁面查看")).toBeVisible();
+  });
+
   await test.step("再按一次收合", async () => {
     await page.keyboard.press("Enter");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");

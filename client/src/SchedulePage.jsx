@@ -16,13 +16,6 @@ import { ListState, StaleBanner } from "./components/ListState";
 import { describeLoadError } from "./utils/loadError";
 
 export default function SchedulePage({ active, role, initConditions, onInitCondsConsumed, onScheduleChanged, liveDeviceStatuses = {}, liveDeviceFreeAt = {}, liveDeviceMaintenance = {}, liveDeviceSnapshotReady = false }) {
-  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
-  useEffect(() => {
-    const handler = () => setIsMobile(window.innerWidth < 768);
-    window.addEventListener("resize", handler);
-    return () => window.removeEventListener("resize", handler);
-  }, []);
-
   const [schedules, setSchedules] = useState([]);
   const [blockedPeriods, setBlockedPeriods] = useState([]);
   const [deviceStatuses, setDeviceStatuses] = useState({});
@@ -134,7 +127,7 @@ export default function SchedulePage({ active, role, initConditions, onInitConds
     }}>
 
       {/* 甘特圖（固定區塊，永遠可見） */}
-      <div style={{ flexShrink: 0, padding: "10px 16px", borderBottom: `1px solid ${C.border}`, ...(isMobile && { maxHeight: 200, overflow: "hidden" }) }}>
+      <div style={{ flexShrink: 0, padding: "10px 16px", borderBottom: `1px solid ${C.border}` }}>
         {loading || (loadError && schedules.length === 0) ? (
           <div style={{
             height: HEADER_H + DEVICE_IDS.length * ROW_H,

@@ -21,3 +21,12 @@ export const isStocktakeCountable = (f) =>
 /** 狀態篩選。「借出中」問的是有沒有借出，跟徽章上排第幾無關；其餘選項就是徽章那個字。 */
 export const matchesStatusFilter = (f, status) =>
   status === "loaned" ? f.loaned_quantity > 0 : fixtureBadgeStatus(f) === status;
+
+/**
+ * 借出明細只列手動借出，但「借出」那格的數字含排程已開始借走的那些。
+ * 這支算出明細裡看不到的那幾件，讓畫面講得出差額去哪了。預約還沒借走，不算。
+ */
+export const scheduleLoanedQuantity = (loans, fixtureId) =>
+  loans
+    .filter((l) => l.fixture_id === fixtureId && l.schedule_id != null && l.status === "loaned")
+    .reduce((sum, l) => sum + l.quantity, 0);

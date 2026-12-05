@@ -21,12 +21,14 @@ import ConfirmModal from "./components/ConfirmModal";
 import { C } from "./styles/theme";
 import { thStyle, tdStyle, btnPrimary, btnSecondary, btnRowDanger, btnRowAction, rowActions, btnBare } from "./styles/common";
 import { isUnlinkedKeeper } from "./utils/keeper";
-import { fixtureBadgeStatus, isStocktakeCountable, matchesStatusFilter } from "./utils/fixtureStatus";
+import { fixtureBadgeStatus, isStocktakeCountable, matchesStatusFilter, scheduleLoanedQuantity } from "./utils/fixtureStatus";
+
+// 治具總表欄位多，左右內距比其他表格窄，1280 寬才放得下整列。內容預設不換行：欄寬由瀏覽器
+// 分配，可換行的短字串會被擠成一字一行，只有尺寸這種長度不定的欄才放行
+const mainTh = { ...thStyle, padding: "8px 6px" };
+const mainTd = { ...tdStyle, padding: "9px 6px", whiteSpace: "nowrap" };
 
 function ResizableTh({ children, defaultWidth, style, onClick, ariaSort }) {
-  const [width, setWidth] = useState(defaultWidth || null);
-  const startX = useRef(null);
-  const startW = useRef(null);
   const cleanupRef = useRef(null);
 
   useEffect(() => {
@@ -36,9 +38,21 @@ function ResizableTh({ children, defaultWidth, style, onClick, ariaSort }) {
   const onMouseDown = (e) => {
     if (!e.target.dataset.resize) return;
     e.preventDefault();
-    startX.current = e.clientX;
-    startW.current = typeof width === "number" ? width : e.currentTarget.offsetWidth;
-    const onMove = (me) => setWidth(Math.max(40, startW.current + me.clientX - startX.current));
+    const th = e.currentTarget;
+    // 一開始版面由瀏覽器照內容分配，那時欄寬只是建議值。開始拖就把各欄現在的寬度釘住、
+    // 改成 fixed，拖寬拖窄才跟得上滑鼠
+    const heads = [...th.parentElement.children];
+    const widths = heads.map((h) => h.offsetWidth);
+    heads.forEach((h, i) => {
+      h.style.boxSizing = "border-box";
+      h.style.width = `${widths[i]}px`;
+    });
+    th.closest("table").style.tableLayout = "fixed";
+    const startX = e.clientX;
+    const startW = th.offsetWidth;
+    const onMove = (me) => {
+      th.style.width = `${Math.max(40, startW + me.clientX - startX)}px`;
+    };
     const onUp = () => {
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
@@ -57,7 +71,7 @@ function ResizableTh({ children, defaultWidth, style, onClick, ariaSort }) {
   const { padding, ...thRest } = style || {};
   return (
     <th
-      style={{ ...thRest, padding: onClick ? 0 : padding, width: width != null ? width : undefined, position: "relative", overflow: "hidden" }}
+      style={{ ...thRest, padding: onClick ? 0 : padding, width: defaultWidth, position: "relative", overflow: "hidden" }}
       // eslint-disable-next-line no-restricted-syntax -- 這是拖曳調欄寬，不是入口；欄寬是視覺便利，不做鍵盤版本
       onMouseDown={onMouseDown}
       aria-sort={ariaSort}
@@ -413,13 +427,12 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
               overflowX: "auto",
             }}
           >
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900, tableLayout: "fixed" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
               <thead>
                 <tr style={{ background: C.surfaceHover }}>
                   {[
-                    // tableLayout 是 fixed，沒給 width 的欄一律均分剩下的空間。放得下實際內容的
-                    // 幾欄要自己講出需要多少，不然會被右邊那幾個寬欄擠到把字疊到隔壁格上
-                    // （「167×76mm」跟數量黏在一起就是這樣來的）。數字欄本來就窄，讓它們去均分。
+                    // 欄寬讓瀏覽器照內容分配，這裡的 width 只是空間夠時的建議值。不要改回
+                    // tableLayout: "fixed"：沒給寬度的數字欄會被右邊的寬欄擠到剩半個字。
                     { label: "介面", key: "interface_type", width: 84 },
                     { label: "型態", key: "form_factor", width: 96 },
                     { label: "尺寸", key: "size", width: 100 },
@@ -440,7 +453,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                     <ResizableTh
                       key={label}
                       defaultWidth={width}
-                      style={{ ...thStyle, userSelect: "none" }}
+                      style={{ ...mainTh, userSelect: "none" }}
                       onClick={key ? () => handleSort(key) : undefined}
                       ariaSort={ariaSortFor(key)}
                     >
@@ -453,9 +466,8 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                       )}
                     </ResizableTh>
                   ))}
-                  {/* 缺貨時會多出「採購」，四顆要排得成一列。窄了的話 rowActions 不換行，
-                      按鈕會被切掉——加動作就要一起把這個數字加大 */}
-                  {canOperate && <ResizableTh defaultWidth={250} style={thStyle}>操作</ResizableTh>}
+                  {/* 缺貨時會多出「採購」，四顆要排得成一列：rowActions 不換行，欄寬由按鈕撐開 */}
+                  {canOperate && <ResizableTh defaultWidth={250} style={mainTh}>操作</ResizableTh>}
                 </tr>
               </thead>
               <tbody>
@@ -479,6 +491,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                     const fixtureLoans = isExpanded
                       ? activeLoans.filter((l) => l.fixture_id === f.id && l.schedule_id == null)
                       : [];
+                    const scheduleLoaned = isExpanded ? scheduleLoanedQuantity(activeLoans, f.id) : 0;
                     // 表頭與空狀態的 colSpan 共用這份，欄位增減時不會有一邊忘了改
                     const loanDetailCols = canOperate
                       ? ["借用人", "專案", "數量", "借出日", "到期日", "操作"]
@@ -502,18 +515,18 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                         (e.currentTarget.style.background = "transparent")
                       }
                     >
-                      <td style={{ ...tdStyle, color: C.accent }}>
+                      <td style={{ ...mainTd, color: C.accent }}>
                         {f.interface_type}
                       </td>
-                      <td style={tdStyle}>{f.form_factor}</td>
-                      <td style={{ ...tdStyle, color: C.textMuted }}>
+                      <td style={mainTd}>{f.form_factor}</td>
+                      <td style={{ ...mainTd, color: C.textMuted, whiteSpace: "normal" }}>
                         {f.size || "—"}
                       </td>
-                      <td style={tdStyle}>{f.total_quantity}</td>
+                      <td style={mainTd}>{f.total_quantity}</td>
                       {/* 借出明細與「歸還」的唯一入口。以前是可點的數字加一個 9px 三角形，
                           得先猜到數字能點才找得到歸還。改成真的按鈕：有文字、能聚焦、
                           Enter／Space 直接生效（原生按鈕自帶），展開狀態走 aria-expanded。 */}
-                      <td style={{ ...tdStyle, color: f.loaned_quantity > 0 ? C.warning : C.textMuted }}>
+                      <td style={{ ...mainTd, color: f.loaned_quantity > 0 ? C.warning : C.textMuted }}>
                         {f.loaned_quantity > 0 ? (
                           <button
                             onClick={() => setExpandedFixtureId(isExpanded ? null : f.id)}
@@ -537,7 +550,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                       </td>
                       <td
                         style={{
-                          ...tdStyle,
+                          ...mainTd,
                           color: f.reserved_quantity > 0 ? C.reserved : C.textMuted,
                         }}
                       >
@@ -545,7 +558,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                       </td>
                       <td
                         style={{
-                          ...tdStyle,
+                          ...mainTd,
                           color: f.available_quantity > 0 ? C.success : C.error,
                           fontWeight: 600,
                         }}
@@ -554,21 +567,21 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                       </td>
                       <td
                         style={{
-                          ...tdStyle,
+                          ...mainTd,
                           color: f.shortage > 0 ? C.error : C.textMuted,
                         }}
                       >
                         {f.shortage || "—"}
                       </td>
-                      <td style={tdStyle}>
+                      <td style={mainTd}>
                         <Badge status={fixtureBadgeStatus(f)} />
                       </td>
-                      <td style={{ ...tdStyle, color: C.textMuted }}>
+                      <td style={{ ...mainTd, color: C.textMuted }}>
                         {["", "每天", "週", "月", "季", "年"][
                           f.usage_frequency
                         ] || "—"}
                       </td>
-                      <td style={tdStyle}>
+                      <td style={mainTd}>
                         {(() => {
                           if (!f.estimated_replacement_date) return <span style={{ color: C.textMuted }}>—</span>;
                           const today = new Date();
@@ -582,15 +595,15 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                           return <span style={{ color, fontWeight: daysLeft <= 30 ? 600 : 400 }}>{f.estimated_replacement_date}</span>;
                         })()}
                       </td>
-                      <td style={{ ...tdStyle, color: keeperUnlinked ? C.warning : f.keeper_name ? C.accent : C.textMuted }}>
+                      <td style={{ ...mainTd, color: keeperUnlinked ? C.warning : f.keeper_name ? C.accent : C.textMuted }}>
                         {f.keeper_name || "未設定"}
                         {keeperUnlinked && (
-                          <span style={{ fontSize: 11, marginLeft: 4 }} title="這個名字沒有連到系統裡的人員，開啟「保管人」可以連起來">
+                          <span style={{ display: "block", fontSize: 11 }} title="這個名字沒有連到系統裡的人員，開啟「保管人」可以連起來">
                             （未連結人員）
                           </span>
                         )}
                       </td>
-                      <td style={tdStyle}>
+                      <td style={mainTd}>
                         {!canOperate ? (
                           <span style={{ color: C.textMuted }}>{f.total_quantity}</span>
                         ) : !isStocktakeCountable(f) ? (
@@ -639,7 +652,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                         )}
                       </td>
                       {canOperate && (
-                        <td style={tdStyle}>
+                        <td style={mainTd}>
                           <div style={rowActions}>
                             <button
                               onClick={() => setEditTarget(f)}
@@ -721,6 +734,13 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                                   );
                                   });
                                 })()}
+                                {fixtureLoans.length > 0 && scheduleLoaned > 0 && (
+                                  <tr>
+                                    <td colSpan={loanDetailCols.length} style={{ ...tdStyle, fontSize: 12, color: C.textMuted }}>
+                                      另有 {scheduleLoaned} 件是排程借用中，請到排程頁面查看
+                                    </td>
+                                  </tr>
+                                )}
                               </tbody>
                             </table>
                           </div>

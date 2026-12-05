@@ -1,14 +1,3 @@
----
-title: DQA Lab Platform
-emoji: 🌡️
-colorFrom: blue
-colorTo: purple
-sdk: docker
-app_port: 7860
-license: mit
-short_description: Environmental lab workflow and QA automation portfolio
----
-
 # DQA Lab Platform
 
 **環境試驗室流程平台，也是風險導向測試與 QA Automation 作品。**
@@ -52,8 +41,8 @@ DQA Lab 把溫濕度試驗室的設備監控、SOP、排程、治具與報告串
 | 測試層級 | 工具 | 驗證重點 |
 |---|---|---|
 | 後端單元／整合 | pytest + in-memory SQLite | API、設備狀態機、排程、治具生命週期、交易回滾、時間正規化 |
-| 前端邏輯 | Vitest | 日期時區、驗證、錯誤訊息、下載檔名、執行紀錄存檔欄位、測試條件的溫度設定點，以及主題文字色的對比度 |
-| 瀏覽器流程 | Playwright | 排程、權限、治具、維護、人員管理、AI 帶入排程、讀取失敗時畫面說不說實話，以及鍵盤操作與版面幾何（按鈕點擊區、設備卡、視窗） |
+| 前端邏輯 | Vitest | 日期時區、驗證、錯誤訊息、下載檔名、執行紀錄存檔欄位、測試條件的溫度設定點、AI 回答的版面解析，以及主題文字色的對比度 |
+| 瀏覽器流程 | Playwright | 排程、權限、治具、維護、人員管理、AI 帶入排程、讀取失敗時畫面說不說實話，以及鍵盤操作與版面幾何（按鈕點擊區、設備卡、視窗、治具總表寬度、手機寬度提示） |
 | 持續整合 | GitHub Actions | lint、後端、前端與 E2E 全數通過後才部署 Demo |
 
 ### 精選缺陷案例與回歸證據
@@ -117,14 +106,9 @@ AI 推薦測試條件
     width="30%"
     alt="LINE Bot 設備總覽與單機狀態查詢"
   />
-  <img
-    src="https://raw.githubusercontent.com/shengsheng-cai/dqa-lab-platform/main/docs/line-3.png"
-    width="30%"
-    alt="LINE Bot 排程取消與自動降溫收尾通知"
-  />
 </p>
 
-<p align="center"><sub>左：緊急停止推播與狀態查詢｜中：設備總覽與單機狀態｜右：排程取消與自動降溫收尾通知</sub></p>
+<p align="center"><sub>左：緊急停止推播與狀態查詢｜右：設備總覽與單機狀態</sub></p>
 
 ## 支援的測試標準
 
@@ -142,13 +126,13 @@ AI 推薦測試條件
 
 ## 5 分鐘 Demo 導覽
 
-1. 開啟 [Live Demo](https://huggingface.co/spaces/sshengsheng/dqa-lab-platform)，選擇「一鍵訪客體驗」。
-2. 在控制中心查看 CH-01／CH-02 的即時狀態與溫濕度曲線。
+1. 用電腦開啟 [Live Demo](https://huggingface.co/spaces/sshengsheng/dqa-lab-platform)，選擇「一鍵訪客體驗」（版面只支援電腦寬度，手機打開會先提示）。
+2. 在控制中心點一台「執行中」的設備，查看即時溫度與曲線（示範資料開站太久，測試可能都已跑完）。
 3. 切到排程頁，查看甘特圖、進行中排程與設備占用。
-4. 切到治具頁，查看排程連動產生的預約與借出紀錄。
+4. 切到治具頁，查看各治具的庫存與借出數量，點「借出」可看借用明細（排程借走的件數另外註明）。
 5. 打開右下角 AI 助理，詢問：「工業乙太網設備要選哪個測試標準？」
 
-訪客模式可瀏覽完整 Demo 資料；新增、修改與送出排程需要管理員權限。
+訪客模式可查看設備、治具總表與排程，並使用 AI 助理；治具紀錄、維護、人員管理，以及任何新增或修改都需要管理員權限。
 
 ## 系統架構
 
@@ -182,7 +166,7 @@ FastAPI
 ```bash
 python3.13 -m venv venv
 make install
-cp .env.example backend/.env
+cp .env.example backend/.env       # 接著打開它，把 ADMIN_PASSWORD 改成自己的密碼（帳號是 admin）
 venv/bin/python backend/init_db.py  # 會重建本機 demo 資料
 make dev
 ```

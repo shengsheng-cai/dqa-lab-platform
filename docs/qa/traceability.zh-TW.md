@@ -42,12 +42,16 @@
 | **REQ-UI-17** | 測試條件的溫度欄位照這支測試真正有幾個設定點來顯示：冷測不出現「高溫上限 —」、熱測不留一列空的低溫。固定印高低溫兩列的話，空的那一列看起來像資料沒串進來 | R-04 | `client/src/__tests__/setpoints.test.js` | — | 已涵蓋三種形狀（冷測、熱測、雙溫）與判準邊界；SOP 條件卡與排程的條件清單共用 `utils/setpoints.js`，後端報告的 `_setpoint_rows` 是同一條規則 |
 | **REQ-UI-18** | 一般文字在它所在的底色上至少 4.5:1，側欄 9～11px 的標籤、數字、狀態、圖表刻度與空狀態訊息才真的看得清楚。只有停用中的元件刻意留暗，WCAG 也不要求它們的對比度 | R-15 | `client/src/__tests__/themeContrast.test.js`；`client/eslint.config.js` | — | 涵蓋主題的文字色在四種中性底色上的對比度，以及以前不合格的兩個灰色（約 2:1 與 3.3～4.1:1）直接寫成 `color` 或 `fill` 的情況。彩色徽章上的文字與其他寫死的顏色沒有量 |
 | **REQ-UI-19** | 設備卡寫出測試真正所在的階段：只有低溫的測試，保持階段寫「低溫保持」，即使模擬器把那唯一的一段保持記成 `dwell_high`。以前只看相位名稱，會在 -25°C 旁邊寫「高溫保持」 | R-04 | `client/src/__tests__/simPhaseLabel.test.js`；`backend/tests/test_sim_phase_labels.py` | — | 涵蓋高溫、只有低溫、雙溫三種保持，以及溫度還沒讀到時（退回照相位名稱） |
+| **REQ-UI-20** | 借出明細要交代得了打開它的那顆按鈕上的數字：明細只列手動借出，排程借走的件數在下方另外寫出並指向排程頁面，不能讓列出的資料看起來像少了 | R-04 | `tests/e2e/specs/fixture-loan.spec.js`；`client/src/__tests__/fixtureStatus.test.js` | — | 涵蓋兩種借出都有的治具，以及加總時排除手動借出、預約與其他治具 |
+| **REQ-UI-21** | 版面只支援電腦寬度，而且要講出來：寬度小於 768px 開站時顯示建議用電腦開啟的提示，並可選擇仍要繼續；已經開著的視窗被拉窄時不得換掉畫面、弄丟填到一半的內容 | R-04 | `tests/e2e/specs/mobile-notice.spec.js` | — | 以 Chromium 的 375px 與電腦寬度驗證；沒有手機版面，也不宣稱有 |
+| **REQ-UI-22** | 全站欄位最多的治具總表，管理員在 1280 寬的視窗要放得下：每個欄位標題看得完整，列上的刪除不必往旁邊捲。欄線仍可拖寬拖窄 | R-04 | `tests/e2e/specs/fixture-table-width.spec.js` | — | 以示範資料在 1280px 量實際幾何，拖曳只驗一欄；更長的治具名稱或更窄的視窗會出現橫向捲動，沒有斷言 |
 | **REQ-RPT-01** | 存下來的執行紀錄要帶著報告需要的時間，讓量測摘要反映測試區間，不論是哪條路徑存的 | R-07 | `backend/tests/test_reports_degradation.py::test_frontend_iso_timestamps_still_match_sensor_data`；`client/src/__tests__/executionPayload.test.js` | [BUG-007](BUG-007-fallback-execution-save-diverged-from-main-path.zh-TW.md) | 後端契約已涵蓋；兩條前端存檔路徑現在都用同一支共用函式組出送出的內容，少送欄位會讓測試變紅（剩餘缺口見 GAP-04） |
 | **REQ-RPT-02** | 報告的數據統計（最高/最低/平均）跟自己的不確定度分析一致，同一筆執行紀錄的 PDF 與 CSV 報告也彼此一致 | R-07 | `backend/tests/test_reports_degradation.py::test_summary_stats_matches_uncertainty_mean_not_full_window_average`；`::test_csv_report_avg_temp_matches_uncertainty_stable_segment`；`backend/tests/test_uncertainty.py::test_stable_segment_filter` | [BUG-008](BUG-008-report-summary-disagreed-with-uncertainty-analysis.zh-TW.md) | 已涵蓋 |
 | **REQ-RPT-04** | 報告的統計要涵蓋這次測試實際跑過的每個溫度段，雙溫循環的高低溫各自交代；同一份報告的欄位清單與空值寫法只有一份，CSV 與 PDF 不得各講一套；溫度設定點照這支測試真正有幾個來寫，冷測不得出現高溫欄位 | R-07 | `backend/tests/test_reports_degradation.py::test_dual_temperature_report_covers_the_low_segment`；`::test_single_temperature_report_keeps_one_summary`；`::test_dual_temperature_pdf_has_one_uncertainty_table_per_segment`；`::test_csv_and_pdf_report_the_same_fields`；`::test_operator_placeholder_is_one_wording`；`::test_aborted_dual_temperature_does_not_invent_the_missing_segment`；`::test_setpoint_rows_match_the_actual_test_shape` | — | 已涵蓋；PDF 的段落標題與 CSV 共用同一份產生函式，測試斷言的就是產出時用的那一份。中止在某一段時，另一段寫「無有效數據」而不是拿全段資料湊一組；目標溫度那幾列跟著這支測試真正有幾個設定點走 |
 | **REQ-RPT-03** | 報告要識別被測的東西，不是跑測試的試驗箱；執行紀錄背後沒有案件時，報告要明講，而不是拿設備識別頂替 | R-07 | `backend/tests/test_reports_degradation.py::test_report_identifies_the_sample_not_the_chamber`；`::test_report_states_no_case_when_execution_has_no_schedule`；`::test_saved_execution_inherits_the_case_from_the_row_created_at_test_start`；`::test_saved_execution_does_not_borrow_the_case_of_a_later_schedule`；`::test_start_row_timestamp_matches_the_one_the_browser_gets_back`；`::test_device_api_does_not_truncate_the_timestamp_the_browser_sends_back` | [BUG-009](BUG-009-report-test-item-section-identified-the-chamber-not-the-sample.zh-TW.md) | CSV 直接對產出的報告文字驗證；PDF 共用同一支解析案件的函式，但沒有斷言它算繪出來的內容（本基準沒有 PDF 解析套件） |
 | **REQ-AI-01** | AI 建議的條件可以進入排程，同時訪客仍然無法送出寫入 | R-08 | `backend/tests/test_rag.py`；`tests/e2e/specs/ai-apply-schedule.spec.js`；`guest-readonly.spec.js` | — | 以模擬 AI 邊界涵蓋 |
 | **REQ-AI-02** | AI 沒設定時，面板就地說出原因並停用輸入與範例問題，不讓人對著一個送不出去的介面打字；送出失敗顯示後端給的那句話，而不是籠統的連線失敗；Token 失效直接回登入頁 | R-04 | `backend/tests/test_runtime_info.py`；`tests/e2e/specs/ai-disabled.spec.js`；`tests/e2e/specs/list-load-errors.spec.js`；`client/src/__tests__/loadError.test.js` | — | 已涵蓋；管理者與訪客各驗一次 |
+| **REQ-AI-03** | AI 回答裡的 Markdown 記號不能變成多出來的星號給讀者看：標題裡的粗體與縮排的清單要認得出來，以 85.0°C 這類小數開頭的行也不能被拆成編號清單 | R-04 | `client/src/__tests__/markdownLine.test.js` | — | 涵蓋逐行解析；沒有斷言畫出來的畫面，單一星號的斜體不處理，也沒有測真實模型的回答 |
 | **REQ-OPS-01** | 核心背景工作（模擬器、排程器）停掉時，健康探測要跟著失敗並指出是哪一項；背景工作的例外一定要被讀取並記錄，不依賴垃圾回收時才補印 | R-10 | `backend/tests/test_health.py` | [BUG-012](BUG-012-dead-simulator-task-still-reported-a-healthy-service.zh-TW.md) | 涵蓋到探測本身說不說實話；部署端目前沒有消費者，回 503 之後會不會有人被通知到不在測試範圍 |
 | **REQ-DATA-01** | 宣告的關聯由資料庫來執行：刪掉一筆資料不會留下還指著它的資料，而且每條外鍵都要說明引用是被清空、被一起帶走，還是直接拒絕 | R-11 | `backend/tests/test_foreign_key_enforcement.py`、`backend/tests/test_schema_migrations.py` | [BUG-013](BUG-013-declared-foreign-keys-were-never-enforced.zh-TW.md) | 涵蓋的是 schema 宣告的範圍；已經含有孤兒的資料庫由 migration 擋下，不做自動修補 |
 
@@ -56,7 +60,7 @@
 | 不包含項目 | 原因 |
 |---|---|
 | 真實試驗箱整合 | 公開作品的基準固定為純模擬，用來展示流程與 QA 自動化，不宣稱已驗證廠商協定或實體控制。未來若取得授權，真機工作只會放在獨立分支，不算本基準的待補缺口。 |
-| 負載、跨瀏覽器與無障礙測試矩陣 | 公開作品的基準以 Playwright 管理的 Chromium 與挑選過的高風險流程為主，不宣稱已驗證正式環境容量、跨瀏覽器相容性或無障礙規範。只有部署需求改變時才另立計畫。 |
+| 手機版面，以及負載、跨瀏覽器與無障礙測試矩陣 | 公開作品的基準以 Playwright 管理的 Chromium 與挑選過的高風險流程為主，不宣稱已驗證正式環境容量、跨瀏覽器相容性或無障礙規範。只有部署需求改變時才另立計畫。 |
 
 ## 未涵蓋的缺口
 

@@ -4,6 +4,7 @@ import {
   fixtureBadgeStatus,
   isStocktakeCountable,
   matchesStatusFilter,
+  scheduleLoanedQuantity,
 } from "../utils/fixtureStatus";
 
 const fixture = (overrides = {}) => ({
@@ -61,5 +62,20 @@ describe("狀態篩選", () => {
   it("其餘選項照徽章那個字", () => {
     expect(matchesStatusFilter(fixture(), "ok")).toBe(true);
     expect(matchesStatusFilter(fixture({ loaned_quantity: 1 }), "ok")).toBe(false);
+  });
+});
+
+describe("scheduleLoanedQuantity", () => {
+  const loan = (overrides = {}) => ({ fixture_id: 1, schedule_id: 7, status: "loaned", quantity: 1, ...overrides });
+
+  it("只加總這支治具由排程借走的件數", () => {
+    const loans = [
+      loan(),
+      loan({ quantity: 2 }),
+      loan({ schedule_id: null }), // 手動借出，明細裡本來就看得到
+      loan({ status: "reserved" }), // 還沒借走，不在「借出」的數字裡
+      loan({ fixture_id: 2 }),
+    ];
+    expect(scheduleLoanedQuantity(loans, 1)).toBe(3);
   });
 });

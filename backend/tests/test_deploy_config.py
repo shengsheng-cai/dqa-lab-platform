@@ -8,12 +8,21 @@ HF 在容器前面有一層轉送。uvicorn 預設只信任 127.0.0.1，所以�
 
 這個參數原本在 backend/railway.toml，移除 Railway 時整個檔案被刪掉，接上 HF 時沒有
 補回來。CI 不 build image，所以這支測試是整個 repo 裡唯一會看它一眼的東西。
+
+HF 另外要求 README 開頭有一段啟動設定。它放在 .github/hf-header.md、部署時才接上，
+漏掉的話要等推上去展示站壞了才會知道。
 """
 import ipaddress
 import pathlib
 import re
+import shutil
+import subprocess
 
-DOCKERFILE = pathlib.Path(__file__).resolve().parents[2] / "Dockerfile"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DOCKERFILE = ROOT / "Dockerfile"
+README = ROOT / "README.md"
+HF_HEADER = ROOT / ".github" / "hf-header.md"
+DEPLOY_WORKFLOW = ROOT / ".github" / "workflows" / "deploy-hf.yml"
 
 # uvicorn 兩種寫法都吃：--forwarded-allow-ips=X 與 --forwarded-allow-ips X
 _ALLOW_IPS = re.compile(r'--forwarded-allow-ips[=\s]+([^\s"]+)')
@@ -69,3 +78,44 @@ def test_start_command_trusts_the_platform_proxy_and_nobody_else():
 def test_proxy_headers_not_disabled():
     """proxy_headers 預設就是開的，但明著關掉會讓上面那個設定被整個忽略。"""
     assert "--no-proxy-headers" not in _start_command()
+
+
+def test_readme_on_github_opens_with_the_project_not_hf_settings():
+    """GitHub 會把開頭的設定區塊畫成表格，把專案名稱和截圖擠下去。"""
+    assert README.read_text(encoding="utf-8").startswith("# ")
+
+
+def _prepend_step() -> str:
+    """部署腳本裡接上 HF 啟動設定的那兩行。"""
+    lines = [line.strip() for line in DEPLOY_WORKFLOW.read_text(encoding="utf-8").splitlines()]
+    first = next((i for i, line in enumerate(lines) if line.startswith("cat .github/hf-header.md ")), None)
+    assert first is not None, "部署腳本少了接上 HF 啟動設定的步驟"
+    assert first + 1 < lines.index("git add ."), "要在暫存檔案之前接上，否則推上去的還是舊內容"
+    return "\n".join(lines[first:first + 2])
+
+
+def _run_prepend_step(workdir):
+    # GitHub Actions 預設用 bash -e 跑腳本
+    return subprocess.run(["bash", "-ec", _prepend_step()], cwd=workdir, capture_output=True)
+
+
+def test_deploy_puts_hf_settings_back_before_staging(tmp_path):
+    """實際執行部署腳本那一段，看推上 HF 的 README 長什麼樣。"""
+    (tmp_path / ".github").mkdir()
+    shutil.copy(HF_HEADER, tmp_path / ".github")
+    shutil.copy(README, tmp_path)
+    assert _run_prepend_step(tmp_path).returncode == 0
+
+    deployed = (tmp_path / "README.md").read_text(encoding="utf-8")
+    front_matter = re.match(r"---\n(.*?)\n---\n", deployed, re.S)
+    assert front_matter, "HF 只認得放在 README 最開頭的設定區塊"
+    port = re.search(r"PORT=(\d+)", DOCKERFILE.read_text(encoding="utf-8")).group(1)
+    assert "sdk: docker" in front_matter.group(1).splitlines()
+    assert f"app_port: {port}" in front_matter.group(1).splitlines()
+    assert deployed.endswith(README.read_text(encoding="utf-8"))
+
+
+def test_deploy_stops_when_hf_settings_are_missing(tmp_path):
+    """寫成 `cat ... && mv ...` 一行的話，cat 失敗不會讓腳本停下，缺設定的內容照樣推上去。"""
+    shutil.copy(README, tmp_path)
+    assert _run_prepend_step(tmp_path).returncode != 0
