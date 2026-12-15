@@ -7,9 +7,9 @@ import { loginAsAdmin, loginAsGuest } from "../helpers/login.js";
 test.beforeAll(() => resetBackendWithEnv({ GEMINI_API_KEY: "" }));
 
 // AI 沒設定的時候，面板以前跟平常一模一樣：能打字、能按送出，按了什麼都沒發生。
-// 管理者至少在頁面頂端看得到環境告警，訪客連那個都看不到。
+// 面板上那句原因是唯一的提示，管理者與訪客都要看得到。
 //
-// 訪客那條是這支的重點：能力旗標本來只發給管理者，所以訪客的畫面無從判斷該不該停用。
+// 訪客那條特別要盯：能力旗標本來只發給管理者，所以訪客的畫面無從判斷該不該停用。
 const REASON = "AI 尚未設定，請聯絡管理者";
 
 async function openAiPanel(page) {

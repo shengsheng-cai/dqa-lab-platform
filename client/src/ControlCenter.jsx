@@ -216,7 +216,6 @@ export default function ControlCenter({ role, displayName, onLogout }) {
   const [calibrationStatusMap, setCalibrationStatusMap] = useState({});
   const [usersSummary, setUsersSummary] = useState({ admin: null, validTokens: null });
   const [usersSummaryError, setUsersSummaryError] = useState("");
-  const [runtimeWarnings, setRuntimeWarnings] = useState([]);
   // 預設當成可用：讀不到 runtime-info 時寧可讓人送出後看後端的實話，
   // 也不要因為一次讀取失敗就把面板鎖起來。
   const [aiEnabled, setAiEnabled] = useState(true);
@@ -372,14 +371,12 @@ export default function ControlCenter({ role, displayName, onLogout }) {
   }, [fetchUsersSummary]);
 
   // 訪客也要打這支：AI 面板要靠 ai_enabled 才知道該不該停用輸入。
-  // 後端只發給訪客這一項，warnings 那幾句會寫出缺哪個環境變數，維持只給管理者。
+  // 回應裡的 warnings 刻意不顯示在畫面上，缺什麼設定看後端啟動紀錄。
   useEffect(() => {
     let cancelled = false;
     api.get("/api/runtime-info")
       .then((res) => {
         if (cancelled) return;
-        const next = Array.isArray(res.data?.warnings) ? res.data.warnings : [];
-        setRuntimeWarnings(next);
         setAiEnabled(res.data?.capabilities?.ai_enabled !== false);
       })
       .catch(() => {});
@@ -389,14 +386,6 @@ export default function ControlCenter({ role, displayName, onLogout }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", position: "relative" }}>
       <TopBar devices={devices} fixtureSummary={fixtureSummary} displayName={displayName} role={role} onLogout={onLogout} />
-      {runtimeWarnings.length > 0 && (
-        <div style={{ flexShrink: 0, padding: "7px 12px", borderBottom: `1px solid ${C.warning}`, background: "#1a1500", display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ color: C.warning, fontSize: 11, fontWeight: 700 }}>⚠ 環境告警</span>
-          {runtimeWarnings.map((item) => (
-            <span key={item.code} style={{ color: "#e6edf3", fontSize: 11 }}>{item.message}</span>
-          ))}
-        </div>
-      )}
       <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
         <LeftPanel
           devices={devices}
