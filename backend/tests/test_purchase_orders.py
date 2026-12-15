@@ -2,7 +2,7 @@
 T-07: purchase_orders 模組純函數與業務邏輯測試
 - _fmt_dt（純函數）
 - _order_to_dict（純函數）
-- arrived 到貨庫存累加邏輯（db fixture）
+- arrived 到貨庫存累加邏輯（打真的路由）
 """
 import datetime
 from types import SimpleNamespace
@@ -97,8 +97,7 @@ def test_order_to_dict_status():
     assert result["status"] == "arrived"
 
 
-# ── arrived 到貨庫存累加邏輯 ──────────────────────────────────────────────
-# 直接在 db 操作，模擬 update_purchase_order 的核心業務邏輯
+# ── arrived 到貨庫存累加邏輯（打真的 PATCH /api/purchase-orders/{id}）─────────
 
 
 def _seed_fixture(db, total_quantity=10, shortage=0) -> Fixture:
@@ -122,73 +121,44 @@ def _seed_order(db, fixture_id: int, quantity: int, status="pending") -> Purchas
     return o
 
 
-def _apply_arrived(db, order: PurchaseOrder, arrived_quantity=None):
-    """模擬 update_purchase_order 的 arrived 累加邏輯"""
-    if order.status == "arrived":
-        return  # 已到貨不重複累加
-    order.status = "arrived"
-    order.arrived_at = datetime.datetime.now(datetime.timezone.utc)
-    arrived_qty = arrived_quantity if arrived_quantity and arrived_quantity > 0 else order.quantity
-    fixture = db.query(Fixture).filter(Fixture.id == order.fixture_id).first()
-    if fixture:
-        fixture.total_quantity = (fixture.total_quantity or 0) + arrived_qty
-        fixture.shortage = max(0, (fixture.shortage or 0) - arrived_qty)
-    db.commit()
+def _arrive(admin_client, *, total_quantity, shortage, order_quantity, arrived_quantity=None) -> Fixture:
+    """建一支治具與一張待採購單，經真的路由標成到貨，回傳到貨後的治具。"""
+    client, Session = admin_client
+    with Session() as db:
+        fixture = _seed_fixture(db, total_quantity=total_quantity, shortage=shortage)
+        order = _seed_order(db, fixture.id, quantity=order_quantity)
+        db.commit()
+        fixture_id, order_id = fixture.id, order.id
+
+    body = {"status": "arrived"}
+    if arrived_quantity is not None:
+        body["arrived_quantity"] = arrived_quantity
+    resp = client.patch(f"/api/purchase-orders/{order_id}", json=body)
+    assert resp.status_code == 200, resp.text
+
+    with Session() as db:
+        return db.get(Fixture, fixture_id)
 
 
-def test_arrived_adds_to_total_quantity(db):
-    """到貨 → fixture.total_quantity 增加"""
-    f = _seed_fixture(db, total_quantity=10, shortage=0)
-    o = _seed_order(db, f.id, quantity=3)
-    db.commit()
-
-    _apply_arrived(db, o)
-    db.refresh(f)
-    assert f.total_quantity == 13
+def test_arrived_uses_arrived_quantity_when_given(admin_client):
+    """採購 5 件、實際只到 2 件 → 只加 2"""
+    fixture = _arrive(
+        admin_client, total_quantity=10, shortage=0, order_quantity=5, arrived_quantity=2,
+    )
+    assert fixture.total_quantity == 12
 
 
-def test_arrived_uses_arrived_quantity_when_given(db):
-    """指定 arrived_quantity=2，order.quantity=5 → 只加 2"""
-    f = _seed_fixture(db, total_quantity=10, shortage=0)
-    o = _seed_order(db, f.id, quantity=5)
-    db.commit()
-
-    _apply_arrived(db, o, arrived_quantity=2)
-    db.refresh(f)
-    assert f.total_quantity == 12
+def test_arrived_deducts_shortage(admin_client):
+    """缺 3 件、到貨 3 件 → 總數加 3、缺貨數歸零"""
+    fixture = _arrive(admin_client, total_quantity=10, shortage=3, order_quantity=3)
+    assert fixture.shortage == 0
+    assert fixture.total_quantity == 13
 
 
-def test_arrived_deducts_shortage(db):
-    """shortage=3，到貨 3 → shortage 歸零"""
-    f = _seed_fixture(db, total_quantity=10, shortage=3)
-    o = _seed_order(db, f.id, quantity=3)
-    db.commit()
-
-    _apply_arrived(db, o)
-    db.refresh(f)
-    assert f.shortage == 0
-
-
-def test_arrived_shortage_not_negative(db):
-    """到貨數量超過 shortage → shortage 最小為 0"""
-    f = _seed_fixture(db, total_quantity=10, shortage=2)
-    o = _seed_order(db, f.id, quantity=10)
-    db.commit()
-
-    _apply_arrived(db, o)
-    db.refresh(f)
-    assert f.shortage == 0
-
-
-def test_arrived_twice_not_double_counted(db):
-    """已是 arrived 的訂單再次呼叫 → 不重複累加"""
-    f = _seed_fixture(db, total_quantity=10, shortage=0)
-    o = _seed_order(db, f.id, quantity=5, status="arrived")
-    db.commit()
-
-    _apply_arrived(db, o)  # 已是 arrived，早期 return
-    db.refresh(f)
-    assert f.total_quantity == 10  # 沒有被累加
+def test_arrived_shortage_not_negative(admin_client):
+    """到貨數量超過缺貨數 → 缺貨數最小為 0，不會變負的"""
+    fixture = _arrive(admin_client, total_quantity=10, shortage=2, order_quantity=10)
+    assert fixture.shortage == 0
 
 
 def test_arrived_order_cannot_reopen_and_add_stock_twice(admin_client):
