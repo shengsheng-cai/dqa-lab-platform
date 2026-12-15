@@ -245,7 +245,7 @@ test("開視窗時焦點會進到視窗裡，Esc 關掉之後回到原本那顆�
   await expect(openBtn).toBeFocused();
 });
 
-test("視窗疊視窗時，Esc 只關掉最上面那個", async ({ page }) => {
+test("視窗疊視窗時，Esc 只關掉最上面那個，焦點回到開它的那顆按鈕", async ({ page }) => {
   await loginAsAdmin(page);
   await page.getByRole("button", { name: "治具", exact: true }).click();
 
@@ -256,7 +256,8 @@ test("視窗疊視窗時，Esc 只關掉最上面那個", async ({ page }) => {
 
   // 選單停在「無保管人」按確認，會再跳一層確認視窗
   await keeperDialog.locator("select").selectOption({ label: "— 無保管人 —" });
-  await keeperDialog.getByRole("button", { name: "確認", exact: true }).click();
+  const confirmBtn = keeperDialog.getByRole("button", { name: "確認", exact: true });
+  await confirmBtn.click();
   const confirmDialog = page.getByRole("dialog", { name: "清除保管人" });
   await expect(confirmDialog).toBeVisible();
 
@@ -264,6 +265,8 @@ test("視窗疊視窗時，Esc 只關掉最上面那個", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(confirmDialog).toBeHidden();
   await expect(keeperDialog).toBeVisible();
+  // 下層視窗還開著，焦點要回到剛按的那一顆，不是回到更外面
+  await expect(confirmBtn).toBeFocused();
 });
 
 test("視窗換成另一個視窗，關掉之後焦點仍回到原本那一列", async ({ page }) => {
@@ -288,26 +291,6 @@ test("視窗換成另一個視窗，關掉之後焦點仍回到原本那一列",
   await expect(result).toBeHidden();
 
   await expect(page.locator(":focus")).toHaveText(openerText);
-});
-
-test("視窗疊視窗，關掉上層之後焦點回到開它的那顆按鈕", async ({ page }) => {
-  await loginAsAdmin(page);
-  await page.getByRole("button", { name: "治具", exact: true }).click();
-
-  await page.getByRole("row").filter({ hasText: "M.2" }).first()
-    .getByRole("button", { name: "保管人" }).click();
-  const keeperDialog = page.getByRole("dialog", { name: "設定保管人" });
-  await keeperDialog.locator("select").selectOption({ label: "— 無保管人 —" });
-
-  const confirmBtn = keeperDialog.getByRole("button", { name: "確認", exact: true });
-  await confirmBtn.click();
-  await expect(page.getByRole("dialog", { name: "清除保管人" })).toBeVisible();
-
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "清除保管人" })).toBeHidden();
-
-  // 下層視窗還開著，焦點要回到剛按的那一顆，不是回到更外面
-  await expect(confirmBtn).toBeFocused();
 });
 
 test("視窗裡有 autoFocus 的欄位時，游標直接落在欄位上", async ({ page }) => {

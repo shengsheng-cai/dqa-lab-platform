@@ -51,21 +51,8 @@ def _seed_loan(db, schedule_id: int, status: str) -> FixtureLoan:
     return loan
 
 
-def test_complete_schedule_sets_done(db):
-    """_complete_schedule 將排程狀態改為 DONE"""
-    s = _seed_schedule(db)
-    db.commit()
-
-    now = datetime.datetime.now(UTC)
-    _complete_schedule(db, s, now)
-    db.commit()
-
-    db.refresh(s)
-    assert s.status == ScheduleStatus.DONE
-
-
-def test_complete_schedule_sets_updated_at(db):
-    """_complete_schedule 更新 updated_at"""
+def test_complete_schedule_sets_done_and_updated_at(db):
+    """_complete_schedule 將排程狀態改為 DONE，並更新 updated_at"""
     s = _seed_schedule(db)
     db.commit()
 
@@ -74,6 +61,7 @@ def test_complete_schedule_sets_updated_at(db):
     db.commit()
 
     db.refresh(s)
+    assert s.status == ScheduleStatus.DONE
     # SQLite 存入時丟棄 tzinfo，比對用 naive datetime
     assert s.updated_at == now.replace(tzinfo=None)
 
@@ -135,13 +123,6 @@ def test_build_running_until_empty_cache():
     assert _build_running_until({}) == {}
 
 
-def test_build_running_until_idle_excluded():
-    """IDLE 設備不應出現在結果中"""
-    cache = {"CH-01": {"status": "IDLE"}}
-    result = _build_running_until(cache)
-    assert "CH-01" not in result
-
-
 def _running_sop_json() -> str:
     return json.dumps({
         "ramp_rate": 2.0, "dwell_time_hours": 1.0,
@@ -149,23 +130,9 @@ def _running_sop_json() -> str:
     })
 
 
-def test_build_running_until_running_with_end_included():
-    """RUNNING 設備能算出結束時間 → 出現在結果中（走 started_at + active_sop_json 真路徑，
-    不再餵生產環境從不寫進 cache 的 estimated_end_at）"""
-    cache = {
-        "CH-01": {
-            "status": "RUNNING",
-            "started_at": datetime.datetime.now(UTC).isoformat(),
-            "active_sop_json": _running_sop_json(),
-        }
-    }
-    result = _build_running_until(cache)
-    assert "CH-01" in result
-    assert isinstance(result["CH-01"], datetime.datetime)
-
-
 def test_build_running_until_multiple_devices():
-    """混合 IDLE + RUNNING → 只有 RUNNING 出現"""
+    """混合 IDLE + RUNNING → 只有 RUNNING 出現，並帶著算出來的結束時間
+    （走 started_at + active_sop_json 真路徑，不餵生產環境從不寫進 cache 的 estimated_end_at）"""
     cache = {
         "CH-01": {"status": "IDLE"},
         "CH-02": {
@@ -176,7 +143,7 @@ def test_build_running_until_multiple_devices():
     }
     result = _build_running_until(cache)
     assert "CH-01" not in result
-    assert "CH-02" in result
+    assert isinstance(result["CH-02"], datetime.datetime)
 
 
 # ── device_free_at：暫停時間要扣回去 ──────────────────────────────────────────

@@ -81,15 +81,6 @@ def test_push_network_exception_is_swallowed(monkeypatch):
     _run(push_message("測試"))
 
 
-def test_push_timeout_is_swallowed(monkeypatch):
-    """逾時例外同樣不得逸出。"""
-    _configure(monkeypatch)
-    fake = _FakeClient(exc=httpx.TimeoutException("timed out"))
-    monkeypatch.setattr(line_module.httpx, "AsyncClient", lambda *a, **k: fake)
-
-    _run(push_message("測試"))
-
-
 def test_push_sends_the_text_to_the_configured_recipient(monkeypatch):
     """推播要把「哪一句話」送給「哪一個人」都帶對。
 

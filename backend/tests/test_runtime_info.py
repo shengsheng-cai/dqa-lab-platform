@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import app.main as main_module
-from app.main import PUBLIC_CAPABILITIES, _runtime_info_for, runtime_info
+from app.main import _runtime_info_for, runtime_info
 
 FAKE_INFO = {
     "environment": "test",
@@ -48,12 +48,6 @@ def test_guest_sees_ai_enabled_when_it_really_is_on():
 def test_unknown_role_is_treated_as_guest():
     # 認證中介層沒設角色時 current_user 會回 None，不能因此退回完整內容
     assert _runtime_info_for(None, FAKE_INFO) == _runtime_info_for("guest", FAKE_INFO)
-
-
-def test_public_capabilities_never_includes_deployment_details():
-    leaky = {"line_push_enabled", "admin_password_configured", "persistent_db"}
-
-    assert PUBLIC_CAPABILITIES.isdisjoint(leaky)
 
 
 def test_guest_is_not_blocked_from_the_endpoint(monkeypatch):

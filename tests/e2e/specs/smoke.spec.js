@@ -16,13 +16,6 @@ test.describe("E2E 環境自我檢查", () => {
     expect(await res.json()).toEqual({ status: "ok" });
   });
 
-  test("登入畫面正常顯示", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByPlaceholder("帳號")).toBeVisible();
-    await expect(page.getByPlaceholder("密碼")).toBeVisible();
-    await expect(page.getByRole("button", { name: "登入", exact: true })).toBeVisible();
-  });
-
   test("用測試專用的假密碼登入得起來", async ({ page }) => {
     // 這條是隔離的證明：假密碼只有測試後端認得，
     // 如果不小心連到開發用的後端，這裡一定會失敗。

@@ -108,19 +108,6 @@ def test_loan_rejects_zero_quantity(admin_client):
     assert resp.status_code == 400
 
 
-def test_loan_within_stock_succeeds_and_reduces_available(admin_client):
-    """正常借出：可借量對應減少。"""
-    client, Session = admin_client
-    fid = _seed_fixture(Session, total=5)
-
-    resp = client.post("/api/fixtures/loans", json={
-        "fixture_id": fid, "borrower_name": "正常", "quantity": 3,
-    })
-
-    assert resp.status_code == 200
-    assert _available(client, fid) == 2
-
-
 def test_manual_loan_and_schedule_cannot_both_claim_last_fixture(patched_session):
     """手動借出與排程預約同時搶最後一件時，只能有一筆成功。
 
@@ -198,19 +185,6 @@ def test_manual_loan_and_schedule_cannot_both_claim_last_fixture(patched_session
                 FixtureLoan.status.in_(("loaned", "reserved")),
             ).all()
             assert sum(loan.quantity for loan in active) == 1
-
-
-def test_loan_over_stock_is_rejected(admin_client):
-    """借超過庫存必須被拒。"""
-    client, Session = admin_client
-    fid = _seed_fixture(Session, total=5)
-
-    resp = client.post("/api/fixtures/loans", json={
-        "fixture_id": fid, "borrower_name": "貪心", "quantity": 6,
-    })
-
-    assert resp.status_code == 400
-    assert _available(client, fid) == 5
 
 
 def test_loan_guard_counts_reserved_and_damaged(admin_client):

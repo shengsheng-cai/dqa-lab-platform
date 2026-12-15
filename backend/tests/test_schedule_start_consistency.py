@@ -289,19 +289,6 @@ def _audit_count(Session, sid, action="ERROR") -> int:
         )
 
 
-def test_broken_schedule_missing_device_becomes_error(session_factory):
-    """已確認排程缺 device_id → fallback 應轉「異常」並寫 audit，而非卡著重試。"""
-    Session = session_factory
-    sid = _seed_confirmed(Session, device_id=None)
-
-    asyncio.run(auto_advance_schedules(_states({"CH-01": {"status": "IDLE"}})))
-
-    assert _status(Session, sid) == ScheduleStatus.ERROR, (
-        "缺設備的排程沒被收斂：會每 5 分鐘重試、永遠停在「已確認」，畫面也看不出壞掉"
-    )
-    assert _audit_count(Session, sid) == 1, "轉異常必須留一筆稽核紀錄供追查"
-
-
 def test_broken_schedule_missing_conditions_becomes_error(session_factory):
     """已確認排程 conditions 為空 → 同樣轉「異常」。"""
     Session = session_factory
@@ -313,13 +300,18 @@ def test_broken_schedule_missing_conditions_becomes_error(session_factory):
 
 
 def test_error_schedule_not_retried(session_factory):
-    """轉「異常」後退出 CONFIRMED，後續 fallback 不得再撿它、不得重複寫 audit。"""
+    """已確認排程缺 device_id → fallback 轉「異常」並寫一筆 audit；之後退出 CONFIRMED，
+    再跑 fallback 不得再撿它、不得重複寫 audit。"""
     Session = session_factory
     sid = _seed_confirmed(Session, device_id=None)
 
     asyncio.run(auto_advance_schedules(_states({"CH-01": {"status": "IDLE"}})))
-    asyncio.run(auto_advance_schedules(_states({"CH-01": {"status": "IDLE"}})))
+    assert _status(Session, sid) == ScheduleStatus.ERROR, (
+        "缺設備的排程沒被收斂：會每 5 分鐘重試、永遠停在「已確認」，畫面也看不出壞掉"
+    )
+    assert _audit_count(Session, sid) == 1, "轉異常必須留一筆稽核紀錄供追查"
 
+    asyncio.run(auto_advance_schedules(_states({"CH-01": {"status": "IDLE"}})))
     assert _status(Session, sid) == ScheduleStatus.ERROR
     assert _audit_count(Session, sid) == 1, "已是異常的排程不該被重複處理、重複寫 audit"
 
@@ -489,22 +481,7 @@ def test_manual_start_rejects_busy_device(session_factory):
 
 
 def test_manual_start_succeeds_on_idle_device(session_factory):
-    """設備 IDLE → 正常啟動，排程轉進行中。"""
-    Session = session_factory
-    sid = _seed_confirmed(Session)
-    cache = {"CH-01": {"status": "IDLE"}}
-    states = _states(cache)
-
-    client = _make_client(schedules_router, states)
-    resp = client.post(f"/api/schedules/{sid}/start")
-
-    assert resp.status_code == 200
-    assert _status(Session, sid) == ScheduleStatus.RUNNING
-    assert states["CH-01"]["status"] == "RUNNING"
-
-
-def test_manual_schedule_start_audit_uses_authenticated_actor(session_factory):
-    """真人按立即開始時，audit 必須記真人，不得偽裝成 scheduler。"""
+    """設備 IDLE → 正常啟動，排程轉進行中；audit 記的是按下去的真人，不得偽裝成 scheduler。"""
     Session = session_factory
     sid = _seed_confirmed(Session)
     states = _states({"CH-01": {"status": "IDLE"}})
@@ -513,6 +490,8 @@ def test_manual_schedule_start_audit_uses_authenticated_actor(session_factory):
     resp = client.post(f"/api/schedules/{sid}/start")
 
     assert resp.status_code == 200
+    assert _status(Session, sid) == ScheduleStatus.RUNNING
+    assert states["CH-01"]["status"] == "RUNNING"
     with Session() as db:
         audit = db.query(AuditLog).filter(
             AuditLog.entity_type == "schedule",
@@ -521,7 +500,6 @@ def test_manual_schedule_start_audit_uses_authenticated_actor(session_factory):
         ).one()
         assert audit.actor == "1"
         assert audit.role == "admin"
-        assert audit.actor != "system:scheduler"
 
 
 def test_manual_start_rejects_maintenance_device(session_factory):

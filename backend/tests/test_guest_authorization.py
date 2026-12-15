@@ -28,7 +28,7 @@ PUBLIC_WRITE_ROUTES = {
     ("POST", "/api/auth/ws-ticket"),
     ("POST", "/api/auth/demo-login"),
 }
-# 走訪失效（框架升級改內部結構）時的最低寫入 route 數守衛，兩個列舉測試共用。
+# 走訪失效（框架升級改內部結構）時的最低寫入 route 數守衛。
 # 刻意設得寬鬆：走訪一旦失效，數字會直接掉到 0，所以地板放幾十都擋得住。
 # 不釘在當下的實際條數——那會讓每次正常增刪路由都被迫改這個數字，
 # 而且報的錯（「列舉可能失效」）會把人帶往錯的方向查。
@@ -68,6 +68,12 @@ def test_admin_write_routes_require_admin():
 
     # 自我守衛：列舉若縮水（走訪失效），下面的 require_admin 檢查會對殘缺集合假通過。
     assert len(routes) >= MIN_WRITE_ROUTES, f"寫入路由數異常偏低（{len(routes)}），列舉可能失效"
+    # 巢狀路由真的被攤平：execution_router 是先前 grep 漏掉的，其餘是四大來源
+    assert any("/api/sop-executions" in path for _, path, _ in routes)
+    assert any("/api/auth/users" in path for _, path, _ in routes)
+    assert any("/api/fixtures" in path for _, path, _ in routes)
+    assert any("/api/schedules" in path for _, path, _ in routes)
+    assert any(path.startswith(("/api/devices", "/api/stop")) for _, path, _ in routes)
 
     route_keys = {(method, path) for method, path, _ in routes}
     assert PUBLIC_WRITE_ROUTES <= route_keys, "公開寫入 route 清單與實際掛載路由不一致"
@@ -81,19 +87,6 @@ def test_admin_write_routes_require_admin():
             missing.append(f"{method} {path}")
 
     assert not missing, "以下 admin 寫入 route 缺少 require_admin：\n" + "\n".join(missing)
-
-
-def test_write_route_net_covers_mounted_app():
-    """確保 production app 的巢狀路由真的被攤平，而非列舉失效後假通過。"""
-    routes = _write_routes()
-    assert len(routes) >= MIN_WRITE_ROUTES, f"寫入路由數異常偏低（{len(routes)}），列舉可能失效"
-    # execution_router 是先前 grep 漏掉的，明確確認它在網內
-    assert any("/api/sop-executions" in path for _, path, _ in routes)
-    # 另外確認 auth / fixtures / schedules / devices 四大來源都有被涵蓋
-    assert any("/api/auth/users" in path for _, path, _ in routes)
-    assert any("/api/fixtures" in path for _, path, _ in routes)
-    assert any("/api/schedules" in path for _, path, _ in routes)
-    assert any(path.startswith(("/api/devices", "/api/stop")) for _, path, _ in routes)
 
 
 def test_skip_paths_match_real_routes_exactly():

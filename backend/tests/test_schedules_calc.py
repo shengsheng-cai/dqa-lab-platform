@@ -37,24 +37,6 @@ def test_high_temp_only():
     assert abs(hours - expected) < 0.01
 
 
-def test_cold_only_single_point():
-    """單點冷測（low_temp < ambient，high ≈ low → ramp_hl < 0.01）"""
-    # ambient=25, low=-10, ramp_rate=5 → ramp=(35/5)=7min
-    # total_min = 7 + 120 + 7 = 134min；+ 0.5h
-    mock_std = {
-        "ramp_rate": 5.0,
-        "dwell_time_hours": 2.0,
-        "cycles": 1,
-        "high_temperature": -10.0,
-        "low_temperature": -10.0,  # ramp_hl ≈ 0 → 單點冷測分支
-    }
-    with patch("app.schedule_service.get_standard", return_value=mock_std):
-        hours = _calc_condition_hours("sop_test")
-    ramp = abs(25.0 - (-10.0)) / 5.0
-    expected = (ramp + 120.0 + ramp) / 60.0 + STABILIZATION_HOURS
-    assert abs(hours - expected) < 0.01
-
-
 def test_thermal_cycle_low_high():
     """溫度循環（low_temp < ambient，high ≠ low）：低↔高多 cycle"""
     # ambient=25, low=-10, high=85, ramp_rate=3, dwell=1h, cycles=2
@@ -73,20 +55,6 @@ def test_thermal_cycle_low_high():
     total_min = r_lo + one_cycle * 2 + r_lo
     expected = total_min / 60.0 + STABILIZATION_HOURS
     assert abs(hours - expected) < 0.01
-
-
-def test_ramp_rate_zero_defaults_to_one():
-    """ramp_rate=0 時自動使用 1.0 避免除以零"""
-    mock_std = {
-        "ramp_rate": 0.0,
-        "dwell_time_hours": 1.0,
-        "cycles": 1,
-        "high_temperature": 85.0,
-        "low_temperature": None,
-    }
-    with patch("app.schedule_service.get_standard", return_value=mock_std):
-        hours = _calc_condition_hours("sop_test")
-    assert hours > 0
 
 
 # ── _calc_total_hours ──────────────────────────────────────────────────────

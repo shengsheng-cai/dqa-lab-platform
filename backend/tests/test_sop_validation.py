@@ -28,16 +28,6 @@ def test_device_not_in_cache_raises_404():
     assert exc.value.status_code == 404
 
 
-def test_valid_input_returns_tuple():
-    cache = {"CH-01": {"status": "IDLE", "temperature": 25.0}}
-    sop_id, device_id, device = _validate_start_sop_input(
-        {"sop_id": "IEC-Ba-85-168", "device_id": "CH-01"}, cache
-    )
-    assert sop_id == "IEC-Ba-85-168"
-    assert device_id == "CH-01"
-    assert device["status"] == "IDLE"
-
-
 def test_default_device_id_is_ch01():
     """payload 未帶 device_id → 預設 CH-01"""
     cache = {"CH-01": {"status": "IDLE"}}
@@ -46,10 +36,11 @@ def test_default_device_id_is_ch01():
 
 
 def test_all_valid_device_ids_accepted():
-    """DEVICE_IDS 中的每個設備都能通過驗證"""
+    """DEVICE_IDS 中的每個設備都能通過驗證，回傳 sop_id、設備編號與那台的快取資料"""
     for did in DEVICE_IDS:
         cache = {did: {"status": "IDLE"}}
-        _, device_id, _ = _validate_start_sop_input(
-            {"sop_id": "sop1", "device_id": did}, cache
+        sop_id, device_id, device = _validate_start_sop_input(
+            {"sop_id": "IEC-Ba-85-168", "device_id": did}, cache
         )
-        assert device_id == did
+        assert (sop_id, device_id) == ("IEC-Ba-85-168", did)
+        assert device is cache[did]

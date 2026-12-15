@@ -1,11 +1,10 @@
 """
 T-08: devices 模組純函數測試
 - _make_description（純函數）
-- _calc_estimated_end_at（時間計算，FINISHING 分支 mock _now_utc）
+- _calc_estimated_end_at（時間計算；FINISHING 分支由 test_utils 的 finishing_end 系列守著）
 """
 import datetime
 import json
-from unittest.mock import patch
 
 from app import simulator
 from app.devices import (
@@ -95,22 +94,6 @@ def test_calc_end_at_high_temp_only():
     expected = started + datetime.timedelta(hours=2.5)
     actual = datetime.datetime.fromisoformat(result)
     assert abs((actual - expected).total_seconds()) < 60  # 誤差 < 1 分鐘
-
-
-def test_calc_end_at_finishing_returns_future():
-    """FINISHING 分支：從當前溫度算降回 25°C，結果應在未來"""
-    fake_now = datetime.datetime(2024, 6, 1, 10, 0, 0, tzinfo=UTC)
-    item = {
-        "status": "FINISHING",
-        "temperature": 85.0,
-        "active_sop_json": json.dumps({"ramp_rate": 1.0}),
-    }
-    with patch("app.devices._now_utc", return_value=fake_now):
-        result = _calc_estimated_end_at(item)
-
-    assert result is not None
-    actual = datetime.datetime.fromisoformat(result)
-    assert actual > fake_now
 
 
 # ── 溫度的出口：內部保留完整數值，往外送的一律最多兩位小數 ────────────────────

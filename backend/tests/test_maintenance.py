@@ -14,7 +14,7 @@ from app.models import AuditLog
 
 @pytest.fixture()
 def client(api_client):
-    """無角色 client（相當於匿名，唯讀端點應通過），role=guest"""
+    """guest client：只打唯讀端點。訪客不可寫入由 test_guest_authorization.py 走訪全部路由守著"""
     import app.devices_maintenance as dm_module
     with api_client(dm_module, maintenance_router, role="guest") as (c, _Session):
         yield c
@@ -25,14 +25,6 @@ def admin_client(api_client):
     """admin role client"""
     import app.devices_maintenance as dm_module
     with api_client(dm_module, maintenance_router, role="admin") as (c, _Session):
-        yield c
-
-
-@pytest.fixture()
-def guest_client(api_client):
-    """guest role client（不可寫入）"""
-    import app.devices_maintenance as dm_module
-    with api_client(dm_module, maintenance_router, role="guest") as (c, _Session):
         yield c
 
 
@@ -69,19 +61,6 @@ def test_create_calibration(admin_client):
     records = list_resp.json()
     assert len(records) == 1
     assert "certificate_number" not in records[0]
-
-
-def test_create_calibration_guest_forbidden(guest_client):
-    """guest 無法 POST → 403"""
-    payload = {
-        "calibration_date": "2026-01-15T00:00:00",
-        "next_calibration_date": "2027-01-15T00:00:00",
-        "interval_days": 365,
-        "result": "pass",
-        "created_by": "guest",
-    }
-    resp = guest_client.post("/api/devices/CH-01/calibrations", json=payload)
-    assert resp.status_code == 403
 
 
 def test_update_calibration(admin_client):

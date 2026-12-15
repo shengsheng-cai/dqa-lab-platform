@@ -120,19 +120,10 @@ _MOCK_STD = {
 }
 
 
-def test_auto_assign_returns_valid_device(db):
-    """auto_assign 回傳合法設備 ID"""
-    from app.sop import DEVICE_IDS
-    with patch("app.schedule_service.get_standard", return_value=_MOCK_STD):
-        device_id, start, end = _auto_assign(["sop1"], db)
-    assert device_id in DEVICE_IDS
-    assert end > start
-
-
 def test_auto_assign_skips_emergency_and_stuck_devices(db):
     """自動選機要跳過緊急停止與卡機的設備。
 
-    這段排除以前沒有任何測試接到 `_auto_assign` 上：兩條既有測試都沒傳 cache，
+    這段排除以前沒有任何測試接到 `_auto_assign` 上：當時的既有測試都沒傳 cache，
     所以那個分支從來沒被執行過，整段拿掉也全綠（BUG-016）。排到壞掉的設備上，
     排程會停在「已確認」、每五分鐘重試一次，永遠不會開始。
     """

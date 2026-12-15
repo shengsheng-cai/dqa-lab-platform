@@ -49,14 +49,6 @@ def no_line_push(monkeypatch):
     return sop_module
 
 
-def _seed_execution(Session) -> int:
-    with Session() as db:
-        e = SopExecution(sop_id="iec60068_ab_-40_16h", device_id="CH-01", operator="測試員")
-        db.add(e)
-        db.commit()
-        return e.id
-
-
 def _drain_streaming_response(resp) -> bytes:
     """收集 StreamingResponse 的完整內容，供直接呼叫 route 函式（非走 TestClient）的測試用。"""
     async def _collect():
@@ -82,20 +74,6 @@ def test_csv_report_missing_execution_returns_404(session_patched):
     with pytest.raises(HTTPException) as exc:
         download_csv_report(999999)
     assert exc.value.status_code == 404
-
-
-def test_pdf_report_generates_valid_pdf(session_patched):
-    """真實 reportlab 產生 PDF，輸出以 %PDF 魔數開頭且非空。"""
-    eid = _seed_execution(session_patched)
-
-    resp = download_pdf_report(eid)
-
-    assert resp.media_type == "application/pdf"
-
-    body = _drain_streaming_response(resp)
-
-    assert body.startswith(b"%PDF"), "輸出不是合法 PDF"
-    assert len(body) > 1000, "PDF 內容過小，可能產生失敗"
 
 
 def test_frontend_iso_timestamps_still_match_sensor_data(api_client, no_line_push):
@@ -368,7 +346,9 @@ def test_pdf_report_with_case_still_generates_valid_pdf(session_patched):
     """PDF 走的是另一條組版路徑，樣品欄位接上後仍要產得出合法 PDF。"""
     eid = _seed_case(session_patched, link=True)
 
-    body = _drain_streaming_response(download_pdf_report(eid))
+    resp = download_pdf_report(eid)
+    assert resp.media_type == "application/pdf"
+    body = _drain_streaming_response(resp)
 
     assert body.startswith(b"%PDF")
     assert len(body) > 1000
