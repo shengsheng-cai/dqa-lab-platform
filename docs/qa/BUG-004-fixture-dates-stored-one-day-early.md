@@ -10,7 +10,7 @@ English · [繁體中文](BUG-004-fixture-dates-stored-one-day-early.zh-TW.md)
 | **Priority** | Medium |
 | **Component** | Fixture loan / return — client-side date submission |
 | **Environment** | React client, any timezone ahead of UTC; Demo and development baseline run in `Asia/Taipei` (UTC+8) |
-| **Found by** | Four-gate review backlog (`CLAUDE.local.md`), 2026-07-27 |
+| **Found by** | Four-gate review backlog (internal, not in this repository), 2026-07-27 |
 | **Reporter** | Sheng-Sheng Tsai |
 | **Fix commit** | `ca9c572e04b6a28d103229839df8069928803f71` |
 

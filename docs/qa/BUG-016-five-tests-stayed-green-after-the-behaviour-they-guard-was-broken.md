@@ -13,7 +13,7 @@ English · [繁體中文](BUG-016-five-tests-stayed-green-after-the-behaviour-th
 | **Found by** | Suite-wide audit by mutation testing, 2026-09-21 |
 | **Reporter** | Sheng-Sheng Tsai |
 | **Fix commit** | `a7ffa49` (backend: calibration classification, datetime update paths, LINE push payload and webhook signature, auto-assign exclusions) and `9b8b134` (E2E: keyboard reachability, top-bar counts, three row-action groups) |
-| **Recording order** | Pre-fix record. Every mutation below was applied to a clean tree, the suite was run, the output was captured, and the mutation was reverted — all before any repair was attempted. The captured output is the evidence. The repairs followed, and each was verified by replaying the mutation recorded here |
+| **Recording order** | Compiled alongside the fix. The report was committed seconds after the second fix commit, so Git history cannot show which was written first. The working order was to apply each mutation to a clean tree, run the suite, capture the output and revert, then make the repairs and verify each one by replaying the mutation recorded here |
 
 ## Summary
 
@@ -332,7 +332,7 @@ Two notes on what the repairs revealed.
 
 E1's first draft asserted `days_remaining` equals the offset it seeded. It
 failed: `days_remaining` is computed against the current instant, not against
-midnight, so a due date one day out reads as −2 rather than −1. That is the
+midnight, so a due date one day in the past reads as −2 rather than −1. That is the
 endpoint's real behaviour and not a defect, but it means inputs sitting exactly
 on the 0-day and 30-day thresholds land on either side depending on the time of
 day. The test now stays clear of both thresholds and says why.

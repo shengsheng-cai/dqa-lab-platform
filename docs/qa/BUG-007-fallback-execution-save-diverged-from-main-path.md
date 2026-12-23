@@ -43,6 +43,9 @@ error message.
   so a gap in the device feed at that moment leaves `autoSave` false.
 - The device then reaches `IDLE`, and the fallback saves the record instead.
 
+A gap in the feed is the trigger this report was written around. It is not the
+only one; see the correction at the end of Verification.
+
 For the second symptom, additionally: the run was started ad hoc in 手動模式
 with no confirmed schedule attached to the device.
 
@@ -182,7 +185,13 @@ returns, so the three fields this bug was about — both timestamps and
 `manual_mode` — cannot be dropped from either save path without turning it red.
 
 What is still not covered is the trigger: when the fallback fires, and how it
-merges the result back into state. React components are out of scope for unit
-testing in this baseline (no jsdom configuration), and the fallback only fires on
-a feed gap that a browser test cannot reliably provoke. The traceability matrix
-carries that remainder as GAP-04.
+merges the result back into state. The traceability matrix carries that
+remainder as GAP-04.
+
+**Correction, 2026-12-23.** This report originally said the fallback fires only
+on a feed gap that a browser test cannot reliably provoke. That is wrong. It also
+fires when the test is stopped from somewhere other than the open SOP page, for
+example by cancelling its running schedule, and a browser run reproduced that
+directly. Because the fallback marks every step complete, the stopped test is
+saved as fully completed. That is a separate defect from the missing fields fixed
+here, and it is still open.
