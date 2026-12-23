@@ -2,6 +2,7 @@
 T-15: fixtures API 補充測試
 - delete_fixture：有 reserved/loaned 借用時不可刪除
 - update_inventory：負數盤點擋下、歸零合法；有借出或預約在外時不收盤點
+- 更正舊盤點：只補差額，盤點之後的到貨、遺失、重新盤點都不會被蓋掉
 - create_loan：借用人指到不存在的帳號要被擋
 - 保管人只能從 PATCH /{id}/keeper 設定，編輯治具碰不到它
 """
@@ -9,6 +10,7 @@ import datetime
 
 import pytest
 
+from app.fixture_lifecycle import adjust_fixture_quantity
 from app.fixtures import router as fixtures_router
 from app.models import Fixture, FixtureInventoryLog, FixtureLoan, User
 from app.utils import _now_utc_naive
@@ -239,6 +241,158 @@ def test_inventory_log_patch_rejects_negative(admin_client):
         ).first()
         assert fixture.total_quantity == 5
         assert log.counted_quantity == 5
+
+
+# ---------- 更正舊盤點 ----------
+
+
+def _count(client, fixture_id: int, quantity: int) -> int:
+    resp = client.post(
+        f"/api/fixtures/inventory-logs?fixture_id={fixture_id}&actual_quantity={quantity}"
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["id"]
+
+
+def _correct(client, log_id: int, quantity: int):
+    return client.patch(f"/api/fixtures/inventory-logs/{log_id}?actual_quantity={quantity}")
+
+
+def _change_stock(Session, fixture_id: int, delta: int) -> None:
+    """盤點之後庫存又變動，例如到貨入庫或遺失扣帳。"""
+    with Session() as db:
+        adjust_fixture_quantity(db.get(Fixture, fixture_id), delta)
+        db.commit()
+
+
+def _put_units_out(Session, fixture_id: int, loaned: int = 0, reserved: int = 0) -> None:
+    with Session() as db:
+        for status, quantity in (("loaned", loaned), ("reserved", reserved)):
+            if quantity:
+                db.add(FixtureLoan(
+                    fixture_id=fixture_id, borrower_name="測試人員",
+                    quantity=quantity, status=status,
+                ))
+        db.commit()
+
+
+def _stock(Session, fixture_id: int) -> int:
+    with Session() as db:
+        return db.get(Fixture, fixture_id).total_quantity
+
+
+def _counted(Session, log_id: int) -> tuple[int, int]:
+    with Session() as db:
+        log = db.get(FixtureInventoryLog, log_id)
+        return log.counted_quantity, log.difference
+
+
+@pytest.mark.parametrize("change, corrected, expected", [
+    (4, 6, 10),   # 到貨 4 件後才發現少數了 1 件
+    (4, 3, 7),    # 到貨 4 件後才發現多數了 2 件
+    (-1, 6, 5),   # 遺失 1 件後才發現少數了 1 件
+    (0, 6, 6),    # 庫存沒變過：結果就是更正後的數字
+])
+def test_correcting_count_only_applies_the_difference(admin_client, change, corrected, expected):
+    """更正盤點只補數錯的那幾件，盤點之後的到貨與遺失都要留著。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 5)
+    _change_stock(Session, fixture_id, change)
+
+    resp = _correct(client, log_id, corrected)
+
+    assert resp.status_code == 200, resp.text
+    assert _stock(Session, fixture_id) == expected
+    assert _counted(Session, log_id) == (corrected, corrected - 5)
+    body = resp.json()
+    assert (body["stock_before"], body["stock_after"]) == (5 + change, expected)
+    assert body["recounted_later"] is False
+
+
+def test_correcting_count_twice_does_not_add_twice(admin_client):
+    """同一個數字送兩次（例如存檔失敗後再按一次），第二次沒有差額可以補。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 5)
+    _change_stock(Session, fixture_id, 4)
+
+    _correct(client, log_id, 6)
+    resp = _correct(client, log_id, 6)
+
+    assert resp.status_code == 200, resp.text
+    assert _stock(Session, fixture_id) == 10
+
+
+def test_correcting_superseded_count_only_changes_the_record(admin_client):
+    """後來又盤過一次，庫存已經以那次為準；更正前一筆只改紀錄。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    other_id = _seed_plain_fixture(Session, total_quantity=2)
+    old_log = _count(client, fixture_id, 5)
+    latest_log = _count(client, fixture_id, 8)
+    # 別種治具後來的盤點不算「又盤過」
+    _count(client, other_id, 2)
+
+    resp = _correct(client, old_log, 6)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["recounted_later"] is True
+    assert _stock(Session, fixture_id) == 8
+    assert _counted(Session, old_log) == (6, 1)
+
+    resp = _correct(client, latest_log, 9)
+
+    assert resp.json()["recounted_later"] is False
+    assert _stock(Session, fixture_id) == 9
+
+
+@pytest.mark.parametrize("loaned, reserved, corrected", [(3, 0, 1), (2, 1, 2)])
+def test_correcting_count_cannot_drop_below_units_out(admin_client, loaned, reserved, corrected):
+    """更正後的總數不能比借出加預約的還少；剛好相等可以。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 5)
+    _put_units_out(Session, fixture_id, loaned=loaned, reserved=reserved)
+
+    resp = _correct(client, log_id, corrected)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert "USB — Desktop" in detail and "3 件借出或預約在外" in detail
+    assert _stock(Session, fixture_id) == 5
+    assert _counted(Session, log_id) == (5, 0)
+
+    assert _correct(client, log_id, 3).status_code == 200
+    assert _stock(Session, fixture_id) == 3
+
+
+def test_correcting_count_cannot_make_stock_negative(admin_client):
+    """盤點後遺失 4 件剩 1 件，再把盤點往下改 3 件，庫存會變負數，要擋下。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 5)
+    _change_stock(Session, fixture_id, -4)
+
+    resp = _correct(client, log_id, 2)
+
+    assert resp.status_code == 409, resp.text
+    assert "USB — Desktop" in resp.json()["detail"]
+    assert _stock(Session, fixture_id) == 1
+    assert _counted(Session, log_id) == (5, 0)
+
+
+def test_correcting_count_can_restore_shrunk_total_while_units_are_out(admin_client):
+    """BUG-014 留下的情況：借出 2 件時照架上的 3 件盤，總數被改小。更正回 5 件要能用。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 3)
+    _put_units_out(Session, fixture_id, loaned=2)
+
+    resp = _correct(client, log_id, 5)
+
+    assert resp.status_code == 200, resp.text
+    assert _stock(Session, fixture_id) == 5
 
 
 def test_create_fixture_rejects_negative_stock(admin_client):

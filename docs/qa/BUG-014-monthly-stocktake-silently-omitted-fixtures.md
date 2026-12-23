@@ -158,8 +158,9 @@ countable control; it also keeps something countable in the demo stocktake after
   counted on site”, and “the on-loan filter” into three explicit checks shared by the stocktake dialog, quick
   count, batch add, and the filter.
 - The backend `record_inventory_count`, shared by both counting APIs, returns 409 while units are loaned or reserved
-  and says to use “Edit” to change the total deliberately. Editing an existing inventory log is intentionally left
-  unguarded: it is the way to repair totals this defect already shrank.
+  and says to use “Edit” to change the total deliberately. Editing an existing inventory log stays
+  possible while units are out: it is the way to repair totals this defect already shrank. (At the time an edit
+  overwrote the stock; it was later changed to apply only the difference, never below loaned plus reserved units.)
 
 **Verification**:
 

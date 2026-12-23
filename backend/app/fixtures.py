@@ -276,6 +276,8 @@ def get_interface_types():
 def patch_inventory_log(log_id: int, actual_quantity: int, request: Request, _: None = Depends(require_admin)):
     u = current_user(request)
     with SessionLocal() as db:
+        # 差額要加在最新的庫存上，也要對得上當下的借出數，所以讀之前先擋住同時進行的借出
+        acquire_fixture_allocation_lock(db)
         log = (
             db.query(FixtureInventoryLog)
             .filter(FixtureInventoryLog.id == log_id)
@@ -286,14 +288,23 @@ def patch_inventory_log(log_id: int, actual_quantity: int, request: Request, _: 
         f = db.query(Fixture).filter(Fixture.id == log.fixture_id).first()
         if not f:
             raise HTTPException(status_code=404, detail="治具不存在")
-        update_inventory_log_count(f, log, actual_quantity)
+        previous_count = log.counted_quantity
+        result = update_inventory_log_count(db, f, log, actual_quantity)
+        stock_note = (
+            "之後又盤過，庫存不動"
+            if result.recounted_later
+            else f"庫存 {result.stock_before} → {result.stock_after}"
+        )
         log_audit(db, str(u.user_id or "unknown"), u.role, "INVENTORY_LOG_UPDATE", "fixture", log.fixture_id,
-                  f"修改盤點紀錄 #{log_id}：庫存改為 {actual_quantity}")
+                  f"修改盤點紀錄 #{log_id}：{previous_count} → {actual_quantity}（{stock_note}）")
         db.commit()
         return {
             "id": log.id,
             "counted_quantity": log.counted_quantity,
             "difference": log.difference,
+            "stock_before": result.stock_before,
+            "stock_after": result.stock_after,
+            "recounted_later": result.recounted_later,
         }
 
 

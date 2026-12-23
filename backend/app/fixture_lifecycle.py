@@ -44,6 +44,11 @@ class StockCounts:
     damaged: int
     available: int
 
+    @property
+    def units_out(self) -> int:
+        """不在架上的件數：借出加預約。現場數不到，總數也不能比它少。"""
+        return self.loaned + self.reserved
+
 
 def acquire_fixture_allocation_lock(db) -> None:
     """在第一次讀庫存前序列化 SQLite 的借用／預約交易。
@@ -163,12 +168,12 @@ def record_inventory_count(
     還在外面的從庫存裡扣掉，歸還後也回不來，所以直接拒絕；確定要改總數的走編輯治具。
     """
     counts = stock_counts(fixture, build_loan_qty_map(db, [fixture.id]))
-    if counts.loaned or counts.reserved:
+    if counts.units_out:
         raise HTTPException(
             status_code=409,
             detail=(
                 f"{fixture.interface_type} — {fixture.form_factor} 還有 "
-                f"{counts.loaned + counts.reserved} 件借出或預約在外，現場數不到完整數量；"
+                f"{counts.units_out} 件借出或預約在外，現場數不到完整數量；"
                 "歸還後再盤，確定要改總數請用「編輯」"
             ),
         )
@@ -195,15 +200,64 @@ def record_inventory_count(
     return log, previous, difference
 
 
+@dataclass(frozen=True)
+class CountCorrection:
+    """更正一筆盤點之後的結果，讓呼叫端講得出庫存有沒有動、從幾變幾。"""
+
+    stock_before: int
+    stock_after: int
+    recounted_later: bool
+
+
 def update_inventory_log_count(
+    db,
     fixture: Fixture,
     log: FixtureInventoryLog,
     actual_quantity: int,
-) -> None:
-    """修改既有盤點紀錄時，同步更新主檔並套用相同守衛。"""
-    set_fixture_quantity(fixture, actual_quantity)
+) -> CountCorrection:
+    """更正既有盤點紀錄，庫存只補「更正後 − 原本數到」的差額；不 commit。
+
+    不能直接把庫存設成更正後的數字：盤點之後可能又到貨或遺失，直接覆寫會把那些變動蓋掉。
+    後來又盤過一次的，庫存已經以那次為準，這裡只改紀錄。
+    """
+    require_nonnegative_quantity(actual_quantity)
+    recounted_later = (
+        db.query(FixtureInventoryLog.id)
+        .filter(
+            FixtureInventoryLog.fixture_id == fixture.id,
+            FixtureInventoryLog.id > log.id,
+        )
+        .first()
+        is not None
+    )
+    before = fixture.total_quantity
+    delta = actual_quantity - log.counted_quantity
+    if delta and not recounted_later:
+        _assert_correction_covers_units_out(db, fixture, before + delta)
+        adjust_fixture_quantity(fixture, delta)
     log.counted_quantity = actual_quantity
     log.difference = actual_quantity - log.previous_quantity
+    return CountCorrection(before, fixture.total_quantity, recounted_later)
+
+
+def _assert_correction_covers_units_out(db, fixture: Fixture, corrected: int) -> None:
+    """HTTP route guard：更正後的總數不能是負數，也不能比借出加預約的還少。"""
+    units_out = stock_counts(fixture, build_loan_qty_map(db, [fixture.id])).units_out
+    if corrected >= units_out:
+        return
+    name = f"{fixture.interface_type} — {fixture.form_factor}"
+    reason = (
+        f"還有 {units_out} 件借出或預約在外，庫存不能比這個少"
+        if units_out
+        else "庫存不能是負數"
+    )
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"{name} 目前庫存 {fixture.total_quantity} 件，"
+            f"照這次更正會變成 {corrected} 件；{reason}"
+        ),
+    )
 
 
 def create_manual_loan(
