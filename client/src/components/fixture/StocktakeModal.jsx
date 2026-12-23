@@ -3,8 +3,9 @@ import api from "../../api";
 import { useToast } from "../useToast";
 import ModalShell from "./ModalShell";
 import { isStocktakeCountable } from "../../utils/fixtureStatus";
+import { stocktakeFailureHint } from "../../utils/stocktakeCorrection";
 
-export default function StocktakeModal({ fixtures, onClose, onComplete }) {
+export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed }) {
   const { showToast } = useToast();
   const [actuals, setActuals] = useState({});
   const [loading, setLoading] = useState(false);
@@ -17,20 +18,21 @@ export default function StocktakeModal({ fixtures, onClose, onComplete }) {
   const handleSubmit = async () => {
     setLoading(true);
     try {
-      const results = active.map((f) => ({
-        fixture: f,
-        actual: parseInt(actuals[f.id] !== undefined ? actuals[f.id] : f.total_quantity),
-      }));
-      const diffs = results.filter((r) => r.actual !== r.fixture.total_quantity);
-      await Promise.all(
-        results.map(({ fixture, actual }) =>
-          api.post(`/api/fixtures/${fixture.id}/inventory?actual_quantity=${actual}`)
-        )
-      );
-      showToast(`盤點完成：正常 ${active.length - diffs.length} 、差異 ${diffs.length}`, "success");
+      // 整批一起送：有一種不行就全部不存，修正後再按一次才不會重複
+      const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
+        counts: active.map((f) => ({
+          fixture_id: f.id,
+          actual_quantity: parseInt(actuals[f.id] !== undefined ? actuals[f.id] : f.total_quantity),
+        })),
+      });
+      const diffs = data.created.filter((log) => log.difference !== 0).length;
+      showToast(`盤點完成：正常 ${data.created.length - diffs} 、差異 ${diffs}`, "success");
       onComplete();
     } catch (e) {
-      showToast(e.response?.data?.detail || "盤點失敗", "error");
+      showToast(e.response?.data?.detail || "盤點失敗", "error", 8000, stocktakeFailureHint(e));
+      // 途中被借走的那種要移到「未納入」，不然照原樣再送還是會被擋。
+      // 填好的數字以治具 id 記著，重抓清單不會洗掉
+      await onFailed();
     } finally {
       setLoading(false);
     }

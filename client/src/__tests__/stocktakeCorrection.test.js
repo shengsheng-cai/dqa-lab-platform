@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { describeStocktakeCorrection } from "../utils/stocktakeCorrection";
+import { describeStocktakeCorrection, stocktakeFailureHint } from "../utils/stocktakeCorrection";
 
 describe("describeStocktakeCorrection", () => {
   it("寫出庫存從幾變幾", () => {
@@ -12,5 +12,16 @@ describe("describeStocktakeCorrection", () => {
     expect(describeStocktakeCorrection("USB Desktop", {
       stock_before: 8, stock_after: 8, recounted_later: true,
     })).toBe("USB Desktop 之後又盤過，只改紀錄，庫存維持 8");
+  });
+});
+
+describe("stocktakeFailureHint", () => {
+  it("伺服器有回錯誤：整批已退回，可以直接再送", () => {
+    expect(stocktakeFailureHint({ response: { status: 409 } })).toBe("這次的變更全部沒有生效，修正後可以直接再送");
+  });
+
+  it("沒收到回應：可能已經存好了，不能說沒生效", () => {
+    expect(stocktakeFailureHint(new Error("Network Error")))
+      .toBe("沒有收到伺服器回應，可能已經存好了；請重新整理頁面，看盤點紀錄再決定要不要重送");
   });
 });

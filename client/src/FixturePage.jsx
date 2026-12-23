@@ -21,7 +21,7 @@ import ConfirmModal from "./components/ConfirmModal";
 import { C } from "./styles/theme";
 import { thStyle, tdStyle, btnPrimary, btnSecondary, btnRowDanger, btnRowAction, rowActions, btnBare } from "./styles/common";
 import { isUnlinkedKeeper } from "./utils/keeper";
-import { describeStocktakeCorrection } from "./utils/stocktakeCorrection";
+import { describeStocktakeCorrection, stocktakeFailureHint } from "./utils/stocktakeCorrection";
 import { fixtureBadgeStatus, isStocktakeCountable, matchesStatusFilter, scheduleLoanedQuantity } from "./utils/fixtureStatus";
 
 // 治具總表欄位多，左右內距比其他表格窄，1280 寬才放得下整列。內容預設不換行：欄寬由瀏覽器
@@ -850,6 +850,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
             refreshAfterMutation();
             setInvLogRefreshKey((k) => k + 1);
           }}
+          onFailed={refreshAfterMutation}
         />
       )}
       {deleteFixtureTarget && (
@@ -1014,44 +1015,28 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
     }
     setSaving(true);
     try {
-      // 修改要在刪除之前：後端看「後來有沒有又盤過」決定要不要動庫存，先刪掉後來那筆就認不出來了
-      const changed = rows.filter((r) => !deleted.has(r.id) && Number(drafts[r.id]) !== r.counted_quantity);
-      const results = await Promise.allSettled(changed.map((r) =>
-        api.patch(`/api/fixtures/inventory-logs/${r.id}?actual_quantity=${Number(drafts[r.id])}`)
-      ));
-      const saved = new Map(results.filter((x) => x.status === "fulfilled").map((x) => [x.value.data.id, x.value.data]));
-      const corrections = changed.filter((r) => saved.has(r.id)).map((r) =>
-        describeStocktakeCorrection(`${r.fixture_interface} ${r.fixture_form_factor}`, saved.get(r.id))
+      // 修改、刪除、新增一起送：有一筆不行就全部不存，編輯中的內容留著，修正後再按一次就好
+      const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
+        corrections: rows
+          .filter((r) => !deleted.has(r.id) && Number(drafts[r.id]) !== r.counted_quantity)
+          .map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, actual_quantity: Number(drafts[r.id]) })),
+        deletions: rows.filter((r) => deleted.has(r.id)).map((r) => ({ log_id: r.id, fixture_id: r.fixture_id })),
+        counts: newRows
+          .filter((nr) => nr.fixture_id)
+          .map((nr) => ({ fixture_id: Number(nr.fixture_id), actual_quantity: Number(nr.qty) })),
+      });
+      const corrected = new Map(data.corrected.map((c) => [c.id, c]));
+      const corrections = rows.filter((r) => corrected.has(r.id)).map((r) =>
+        describeStocktakeCorrection(`${r.fixture_interface} ${r.fixture_form_factor}`, corrected.get(r.id))
       ).join("；");
-      const applySaved = (list) => list.map((l) => {
-        const result = saved.get(l.id);
-        return result ? { ...l, counted_quantity: result.counted_quantity, difference: result.difference } : l;
-      });
 
-      // 每一筆各自存檔，所以有一筆被擋時其他筆的庫存已經改了，要講出來並更新清單，不能只說失敗
-      const failed = results.find((x) => x.status === "rejected");
-      if (failed) {
-        setLogs(applySaved);
-        showToast(failed.reason.response?.data?.detail || "更新失敗", "error", 8000,
-          corrections ? `已存進去：${corrections}` : null);
-        await onChanged();
-        return;
-      }
-
-      // 刪除
-      await Promise.all([...deleted].map((id) => api.delete(`/api/fixtures/inventory-logs/${id}`)));
-      // 新增
-      const addedRes = await Promise.all(
-        newRows.filter((nr) => nr.fixture_id).map((nr) =>
-          api.post(`/api/fixtures/inventory-logs?fixture_id=${nr.fixture_id}&actual_quantity=${Number(nr.qty)}`)
-        )
-      );
-
-      setLogs((prev) => {
-        const updated = applySaved(prev.filter((l) => !deleted.has(l.id)));
-        addedRes.forEach((r) => updated.push(r.data));
-        return updated;
-      });
+      setLogs((prev) => [
+        ...prev.filter((l) => !deleted.has(l.id)).map((l) => {
+          const result = corrected.get(l.id);
+          return result ? { ...l, counted_quantity: result.counted_quantity, difference: result.difference } : l;
+        }),
+        ...data.created,
+      ]);
 
       setEditMode(false);
       setDrafts({});
@@ -1062,7 +1047,9 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
       if (corrections) showToast("已更新", "success", 8000, corrections);
       else showToast("已更新", "success");
     } catch (e) {
-      showToast(e.response?.data?.detail || "更新失敗", "error");
+      showToast(e.response?.data?.detail || "更新失敗", "error", 8000, stocktakeFailureHint(e));
+      // 途中被借走的治具，「新增一筆」的選單要跟著變成不能選
+      await onChanged();
     } finally {
       setSaving(false);
     }
@@ -1169,13 +1156,19 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
     setPendingBatch(null);
     setDeletingBatch(key);
     try {
-      await Promise.all(batchRows.map((r) => api.delete(`/api/fixtures/inventory-logs/${r.id}`)));
+      const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
+        deletions: batchRows.map((r) => ({ log_id: r.id, fixture_id: r.fixture_id })),
+      });
       const deletedIds = new Set(batchRows.map((r) => r.id));
       setLogs((prev) => prev.filter((l) => !deletedIds.has(l.id)));
       await onChanged();
-      showToast(`已刪除 ${batchRows.length} 筆紀錄`, "success");
-    } catch {
-      showToast("刪除失敗", "error");
+      const alreadyGone = batchRows.length - data.deleted.length;
+      showToast(
+        `已刪除 ${data.deleted.length} 筆紀錄${alreadyGone ? `，另外 ${alreadyGone} 筆先前已經被刪除` : ""}`,
+        "success",
+      );
+    } catch (e) {
+      showToast(e.response?.data?.detail || "刪除失敗", "error", 8000, stocktakeFailureHint(e));
     } finally {
       setDeletingBatch(null);
     }

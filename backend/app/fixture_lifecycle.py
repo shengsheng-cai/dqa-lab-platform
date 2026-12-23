@@ -154,6 +154,11 @@ def adjust_fixture_quantity(fixture: Fixture, delta: int) -> int:
     return set_fixture_quantity(fixture, (fixture.total_quantity or 0) + delta)
 
 
+def _fixture_name(fixture: Fixture) -> str:
+    """錯誤訊息裡的治具名稱；整批盤點時要靠它說出是哪一種擋住了。"""
+    return f"{fixture.interface_type} — {fixture.form_factor}"
+
+
 def record_inventory_count(
     db,
     fixture: Fixture,
@@ -167,12 +172,13 @@ def record_inventory_count(
     盤點填的是現場數到的數量。有借出或預約在外時，現場數不到那幾件，照數到的覆寫總數會把
     還在外面的從庫存裡扣掉，歸還後也回不來，所以直接拒絕；確定要改總數的走編輯治具。
     """
+    require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     counts = stock_counts(fixture, build_loan_qty_map(db, [fixture.id]))
     if counts.units_out:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{fixture.interface_type} — {fixture.form_factor} 還有 "
+                f"{_fixture_name(fixture)} 還有 "
                 f"{counts.units_out} 件借出或預約在外，現場數不到完整數量；"
                 "歸還後再盤，確定要改總數請用「編輯」"
             ),
@@ -214,13 +220,15 @@ def update_inventory_log_count(
     fixture: Fixture,
     log: FixtureInventoryLog,
     actual_quantity: int,
+    user_id,
+    role,
 ) -> CountCorrection:
-    """更正既有盤點紀錄，庫存只補「更正後 − 原本數到」的差額；不 commit。
+    """更正既有盤點紀錄並寫 audit，庫存只補「更正後 − 原本數到」的差額；不 commit。
 
     不能直接把庫存設成更正後的數字：盤點之後可能又到貨或遺失，直接覆寫會把那些變動蓋掉。
     後來又盤過一次的，庫存已經以那次為準，這裡只改紀錄。
     """
-    require_nonnegative_quantity(actual_quantity)
+    require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     recounted_later = (
         db.query(FixtureInventoryLog.id)
         .filter(
@@ -231,13 +239,111 @@ def update_inventory_log_count(
         is not None
     )
     before = fixture.total_quantity
-    delta = actual_quantity - log.counted_quantity
+    previous_count = log.counted_quantity
+    delta = actual_quantity - previous_count
     if delta and not recounted_later:
         _assert_correction_covers_units_out(db, fixture, before + delta)
         adjust_fixture_quantity(fixture, delta)
     log.counted_quantity = actual_quantity
     log.difference = actual_quantity - log.previous_quantity
+    stock_note = (
+        "之後又盤過，庫存不動"
+        if recounted_later
+        else f"庫存 {before} → {fixture.total_quantity}"
+    )
+    log_audit(
+        db,
+        str(user_id or "unknown"),
+        role,
+        "INVENTORY_LOG_UPDATE",
+        "fixture",
+        fixture.id,
+        f"修改盤點紀錄 #{log.id}：{previous_count} → {actual_quantity}（{stock_note}）",
+    )
     return CountCorrection(before, fixture.total_quantity, recounted_later)
+
+
+def delete_inventory_log(db, log: FixtureInventoryLog, user_id, role) -> None:
+    """刪除盤點紀錄並寫 audit，庫存不動；不 commit。"""
+    db.delete(log)
+    log_audit(
+        db,
+        str(user_id or "unknown"),
+        role,
+        "INVENTORY_LOG_DELETE",
+        "fixture",
+        log.fixture_id,
+        f"刪除盤點紀錄 #{log.id}",
+    )
+
+
+@dataclass(frozen=True)
+class InventoryBatchResult:
+    """整批盤點實際做了什麼。"""
+
+    corrected: list[tuple[FixtureInventoryLog, CountCorrection]]
+    deleted: list[int]
+    created: list[tuple[FixtureInventoryLog, Fixture]]
+
+
+def apply_inventory_batch(
+    db,
+    *,
+    corrections: list[tuple[int, int, int]],
+    deletions: list[tuple[int, int]],
+    counts: list[tuple[int, int]],
+    user_id,
+    counted_by,
+    role,
+) -> InventoryBatchResult:
+    """套用一次盤點的更正、刪除與新增；不 commit，任何一筆不行就丟例外由呼叫端整批退回。
+
+    corrections 是（紀錄 id, 治具 id, 更正後數量），deletions 是（紀錄 id, 治具 id），counts 是（治具 id, 數到的數量）。
+
+    更正一定要在刪除之前：更正看「後來有沒有又盤過」決定要不要動庫存，
+    先刪掉後來那筆就認不出來，庫存會多補或少補。
+    """
+    fixtures = fetch_fixtures_map(
+        db, [fixture_id for _, fixture_id, _ in corrections] + [fixture_id for fixture_id, _ in counts]
+    )
+    log_ids = {log_id for log_id, _, _ in corrections} | {log_id for log_id, _ in deletions}
+    # 編號和治具都對得上才算同一筆：SQLite 會把刪掉的紀錄編號再發給下一筆，
+    # 只認編號的話，會改到或刪掉別人剛盤的另一種治具
+    logs = {
+        (log.id, log.fixture_id): log
+        for log in db.query(FixtureInventoryLog).filter(FixtureInventoryLog.id.in_(log_ids))
+    }
+
+    corrected = []
+    for log_id, fixture_id, actual_quantity in corrections:
+        log, fixture = logs.get((log_id, fixture_id)), fixtures.get(fixture_id)
+        if log is None or fixture is None:
+            name = f"{_fixture_name(fixture)} 的" if fixture else ""
+            raise HTTPException(
+                status_code=404,
+                detail=f"{name}盤點紀錄已經被刪除，請把那一列刪掉再儲存",
+            )
+        corrected.append(
+            (log, update_inventory_log_count(db, fixture, log, actual_quantity, user_id, role))
+        )
+
+    # 別人已經刪掉的略過：結果就是使用者要的，不該因此擋住其他變更
+    deleted = []
+    for key in dict.fromkeys(deletions):
+        if key in logs:
+            delete_inventory_log(db, logs[key], user_id, role)
+            deleted.append(key[0])
+
+    created = []
+    for fixture_id, actual_quantity in counts:
+        fixture = fixtures.get(fixture_id)
+        if fixture is None:
+            raise HTTPException(status_code=404, detail=f"治具不存在（#{fixture_id}）")
+        log, _, _ = record_inventory_count(
+            db, fixture, actual_quantity, user_id, counted_by, role
+        )
+        created.append((log, fixture))
+    return InventoryBatchResult(corrected, deleted, created)
 
 
 def _assert_correction_covers_units_out(db, fixture: Fixture, corrected: int) -> None:
@@ -245,7 +351,6 @@ def _assert_correction_covers_units_out(db, fixture: Fixture, corrected: int) ->
     units_out = stock_counts(fixture, build_loan_qty_map(db, [fixture.id])).units_out
     if corrected >= units_out:
         return
-    name = f"{fixture.interface_type} — {fixture.form_factor}"
     reason = (
         f"還有 {units_out} 件借出或預約在外，庫存不能比這個少"
         if units_out
@@ -254,7 +359,7 @@ def _assert_correction_covers_units_out(db, fixture: Fixture, corrected: int) ->
     raise HTTPException(
         status_code=409,
         detail=(
-            f"{name} 目前庫存 {fixture.total_quantity} 件，"
+            f"{_fixture_name(fixture)} 目前庫存 {fixture.total_quantity} 件，"
             f"照這次更正會變成 {corrected} 件；{reason}"
         ),
     )
