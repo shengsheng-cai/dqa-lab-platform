@@ -67,7 +67,9 @@ LINE 有兩條方向相反的路，不要混用：主動推播用 `push_message`
   - 條件完成推播：`simulator.py`（sim_phase → done 時）
   - 測試完成推播有**兩個**發送點，依測試是否掛排程分流，不會同時發：
     - 有排程：`schedules.py` `confirm_condition`（人員確認條件完成後）
-    - 無排程的臨時測試：`sop.py` `create_execution`（存執行紀錄時）
+    - 無排程的臨時測試：`sop.py` `create_execution`（存執行紀錄時）。目前是看「這台設備有沒有
+      已確認或進行中的排程」，不是看「這次測試屬不屬於排程」，所以設備上有未來的排程時，
+      臨時測試跑完也不會推播。這是已知缺口，不是設計
   - 測試中止推播：`simulator.py`（FINISHING 降完溫回 IDLE 時）。中止不是完成，這則
     不得寫成「測試完成」，也不得順手把排程標成已完成（理由見 `state-machine.md`）。
     排程層已經自己處理完的路徑（人員確認完成、取消排程）一律用 `finish(notify=False)`
