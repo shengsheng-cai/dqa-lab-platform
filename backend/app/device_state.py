@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from .constants import AMBIENT_HUMIDITY, AMBIENT_TEMP
-from .models import DeviceState, SessionLocal
+from .models import DeviceState, SessionLocal, SopExecution
 from .utils import _now_utc, _now_utc_naive, parse_iso_utc, total_pause_seconds
 
 _UNSET = object()
@@ -63,6 +63,24 @@ def _idle_patch() -> dict[str, Any]:
         "paused_at": None,
         "pause_accum_seconds": 0.0,
     }
+
+
+def end_execution(
+    db: Session,
+    execution_id: int | None,
+    ended_at: datetime.datetime,
+) -> None:
+    """寫下這次測試的結束時間；已經有結束時間的不動，所以重複呼叫也安全。
+
+    一律用執行紀錄編號找，不用「這台設備沒結束的那筆」：更早的紀錄只要還沒結束，
+    就會搶走這次的結束時間，舊報告混進這次的溫度，這次的報告反而沒有數據。
+    """
+    if execution_id is None:
+        return
+    db.query(SopExecution).filter(
+        SopExecution.id == execution_id,
+        SopExecution.test_ended_at.is_(None),
+    ).update({"test_ended_at": ended_at}, synchronize_session=False)
 
 
 def _save(
@@ -359,7 +377,15 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             after["pause_accum_seconds"] = total_pause_seconds(before, _now_utc())
             after["paused_at"] = None
 
-            await self._persist(device_id, after)
+            # 測試在按下停止時就結束了，降溫不算在報告區間裡
+            ended_at = _now_utc_naive()
+            await self._persist(
+                device_id,
+                after,
+                before_commit=lambda db, state: end_execution(
+                    db, state.active_execution_id, ended_at
+                ),
+            )
             self._publish(device_id, after)
             return self._result(True, "finishing", before, after)
 
@@ -426,14 +452,17 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "pause_accum_seconds": 0.0,
             }
 
-            def include_record(db: Session, _state: DeviceState) -> None:
+            ended_at = _now_utc_naive()
+
+            def include_record(db: Session, state: DeviceState) -> None:
+                end_execution(db, state.active_execution_id, ended_at)
                 if record is not None:
                     record(db, _snapshot(before))
 
             await self._persist(
                 device_id,
                 after,
-                before_commit=include_record if record is not None else None,
+                before_commit=include_record,
             )
             self._publish(device_id, after)
             return self._result(True, "emergency", before, after)
@@ -535,4 +564,4 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             return self._result(True, reason, before, after)
 
 
-__all__ = ["DeviceStateManager", "TransitionResult"]
+__all__ = ["DeviceStateManager", "TransitionResult", "end_execution"]

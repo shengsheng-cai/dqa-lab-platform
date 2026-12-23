@@ -6,7 +6,7 @@ import random
 from collections.abc import Mapping
 from typing import Optional
 
-from .models import SessionLocal, DeviceData, SopExecution
+from .models import SessionLocal, DeviceData
 from .standards import get_ramp_rate, get_standard
 from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading
 from . import device_state
@@ -275,10 +275,7 @@ def _sim_handle_emergency(item: dict, current_temp: float, current_humi: float) 
 
 def _mark_execution_ended(execution_id: int, now: datetime.datetime) -> None:
     with SessionLocal() as db:
-        db.query(SopExecution).filter(
-            SopExecution.id == execution_id,
-            SopExecution.test_ended_at.is_(None),
-        ).update({"test_ended_at": now}, synchronize_session=False)
+        device_state.end_execution(db, execution_id, now)
         db.commit()
 
 

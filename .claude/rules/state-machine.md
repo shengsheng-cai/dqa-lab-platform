@@ -12,6 +12,8 @@ IDLE → RUNNING ↔ PAUSED → FINISHING → IDLE
 - FINISHING 完成後自動回到 IDLE
 - 緊急停止（emergency_stop）可從任何非 EMERGENCY 狀態進入 EMERGENCY，觸發 LINE 推播
 - EMERGENCY 需經正常停止進入 FINISHING，降回常溫後才回 IDLE
+- 停止（正常停止、取消／刪除／完成排程、緊急停止）時，執行紀錄的結束時間寫按下的那一刻，跟狀態同一筆交易；
+  要結束哪一筆一律看 `active_execution_id`（`device_state.end_execution`），不得用「這台設備沒結束的那筆」去找
 - RUNNING 的測試自然完成時，simulator 走完 `ramp_to_ambient` 回常溫、再經 `stabilize` 穩定 30 分鐘到 `done`，此時已在常溫，由 `advance(complete=True)` 原子清回 IDLE（期間全程維持 RUNNING、設備仍占用）
 - 所有狀態轉換只走 `DeviceStateManager` 的五個動詞：`start`、`finish`、`pause`、`emergency`、`advance`
 - 排程啟動一律走 `schedule_service.start_schedule`；不得由 route 先改排程狀態再另外啟動設備

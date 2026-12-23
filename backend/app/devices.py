@@ -6,7 +6,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from .models import SessionLocal, DeviceData, ErrorLog, SopExecution, DeviceBlockedPeriod
+from .models import SessionLocal, DeviceData, ErrorLog, DeviceBlockedPeriod
 from .line import push_message
 from .utils import (
     _now_utc, _now_utc_naive, parse_iso_utc, device_free_at, round_reading,
@@ -324,13 +324,6 @@ def _record_emergency_stop(db, device_id: str, device: dict, user_id, role):
             created_at=_now_utc_naive(),
         )
     )
-    execution = db.query(SopExecution).filter(
-        SopExecution.device_id == device_id,
-        SopExecution.test_ended_at.is_(None),
-        SopExecution.test_started_at.isnot(None)
-    ).first()
-    if execution:
-        execution.test_ended_at = _now_utc_naive()
     log_audit(db, str(user_id or "unknown"), role, "EMERGENCY_STOP", "device", device_id,
               f"操作人員：{operator}，測試：{sop_name}")
 
