@@ -168,17 +168,43 @@ def _safe_str(row, col_map, field):
         return None
 
 
-def _safe_int(row, col_map, field, default=None):
+def _safe_int(row, col_map, field):
     column = col_map.get(field)
     if column is None:
-        return default
+        return None
     try:
         value = row[column]
         if pd.isna(value):
-            return default
+            return None
         return int(float(value))
     except (KeyError, ValueError, TypeError):
-        return default
+        return None
+
+
+def _read_quantity(row, row_number, col_map, field):
+    """讀數量欄；表格沒有這一欄或格子留白時回 None，代表不要動原本的數字。
+
+    其餘只收非負整數，看不懂就整份擋下。以前看不懂的一律當 0，匯入顯示成功，庫存卻沒了。
+    留白在這兩欄是空字串；空值（NaN）代表公式錯誤，不是留白，見 import_fixtures 的讀檔。
+    """
+    column = col_map.get(field)
+    if column is None:
+        return None
+    value = row[column]
+    if isinstance(value, str) and not value.strip():
+        return None
+    label = f"第 {row_number} 列「{column}」"
+    try:
+        number = float(value)
+        # 勾選格的 TRUE 會被 float 讀成 1，那不是數量
+        if pd.api.types.is_bool(value) or not number.is_integer():
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label}不是整數，整份都沒有匯入，請修正後再試",
+        ) from None
+    return require_nonnegative_quantity(int(number), label)
 
 
 def _safe_float(row, col_map, field):
@@ -228,14 +254,8 @@ def _run_import_db(df, col_map, actor, role):
                     skipped += 1
                     continue
 
-                total_quantity = require_nonnegative_quantity(
-                    _safe_int(row, col_map, "total_quantity", 0),
-                    f"第 {row_number} 列現有數量",
-                )
-                shortage = require_nonnegative_quantity(
-                    _safe_int(row, col_map, "shortage", 0),
-                    f"第 {row_number} 列缺貨數",
-                )
+                total_quantity = _read_quantity(row, row_number, col_map, "total_quantity")
+                shortage = _read_quantity(row, row_number, col_map, "shortage")
                 # 只放進表格裡真的有的欄位。以前是整份覆蓋，所以拿一份只有數量的表格來更新
                 # 庫存，會順手把備註、廠商、保管人全部清空——沒有人會預期匯入是這個意思。
                 # 保管人另外處理：它由「保管人」那一欄推導出兩個欄位。
@@ -246,7 +266,6 @@ def _run_import_db(df, col_map, actor, role):
                         "size": _safe_str(row, col_map, "size"),
                         "purpose": _safe_str(row, col_map, "purpose"),
                         "estimated_usage": _safe_float(row, col_map, "estimated_usage"),
-                        "shortage": shortage,
                         "usage_frequency": _safe_int(row, col_map, "usage_frequency"),
                         "replacement_years": _safe_str(row, col_map, "replacement_years"),
                         "note": _safe_str(row, col_map, "note"),
@@ -257,6 +276,8 @@ def _run_import_db(df, col_map, actor, role):
                     }.items()
                     if key in col_map
                 }
+                if shortage is not None:
+                    fields["shortage"] = shortage
                 if "keeper_name" in col_map:
                     keeper_name = _safe_str(row, col_map, "keeper_name")
                     fields["keeper_name"] = keeper_name
@@ -273,8 +294,8 @@ def _run_import_db(df, col_map, actor, role):
                 if existing is not None:
                     for key, value in fields.items():
                         setattr(existing, key, value)
-                    # 同理：表格沒有「現有數量」這欄時不要把庫存改成 0
-                    if "total_quantity" in col_map:
+                    # 同理：表格沒有「現有數量」這欄、或那一格留白時，不要把庫存改成 0
+                    if total_quantity is not None:
                         set_fixture_quantity(existing, total_quantity)
                     updated += 1
                 else:
@@ -282,7 +303,7 @@ def _run_import_db(df, col_map, actor, role):
                         Fixture(
                             interface_type=interface_type,
                             form_factor=form_factor,
-                            total_quantity=total_quantity,
+                            total_quantity=total_quantity or 0,
                             **fields,
                         )
                     )
@@ -321,7 +342,11 @@ async def import_fixtures(
     _require_excel_dependencies()
     user = current_user(request)
     contents = await file.read()
-    dataframe = pd.read_excel(io.BytesIO(contents), header=0)
+    with pd.ExcelFile(io.BytesIO(contents)) as workbook:
+        dataframe = workbook.parse(header=0)
+        # pandas 預設把留白、「N/A」和公式錯誤都讀成同一種空值。這一份只有公式錯誤是空值，
+        # 留白是空字串，數量欄才分得出「沒填」和「看不懂」。
+        unconverted = workbook.parse(header=0, keep_default_na=False)
 
     normalized_columns = {str(column).strip().lower(): column for column in dataframe.columns}
     column_map = {}
@@ -331,6 +356,10 @@ async def import_fixtures(
             if key in normalized_columns:
                 column_map[field] = normalized_columns[key]
                 break
+
+    for field in ("total_quantity", "shortage"):
+        if field in column_map:
+            dataframe[column_map[field]] = unconverted[column_map[field]]
 
     return await asyncio.to_thread(
         _run_import_db,

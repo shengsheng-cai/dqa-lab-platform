@@ -1,10 +1,13 @@
 """治具 Excel adapter 的資料完整性測試。"""
 
+import io
+
 import pandas as pd
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+import app.fixture_excel as fixture_excel_module
 from app.fixture_excel import _fixture_excel_row, _run_import_db
 from app.fixtures import keeper_name_map
 from app.models import Fixture, User
@@ -175,3 +178,95 @@ def test_import_leaves_columns_the_sheet_does_not_have_alone(patched_session):
             assert fixture.keeper_user_id == 2
             assert fixture.vendor == "固緯電子"
             assert fixture.note == "原本的備註"
+
+
+# 以下走真的 .xlsx 檔與 API：留白、錯字、公式錯誤在讀檔那一步長得不一樣，
+# 直接餵 DataFrame 測不到。
+
+
+def _add_m2_fixture(Session):
+    with Session() as db:
+        db.add(Fixture(interface_type="M.2", form_factor="2280", total_quantity=8, shortage=2))
+        db.commit()
+
+
+def _stock(Session) -> dict:
+    with Session() as db:
+        return {f.interface_type: (f.total_quantity, f.shortage) for f in db.query(Fixture)}
+
+
+def _import_rows(client, rows):
+    buffer = io.BytesIO()
+    pd.DataFrame(rows).to_excel(buffer, index=False)
+    return client.post(
+        "/api/fixtures/import",
+        files={"file": ("fixtures.xlsx", buffer.getvalue())},
+    )
+
+
+@pytest.mark.parametrize("blank", [None, "   "])
+def test_import_blank_quantity_keeps_existing_stock(api_client, blank):
+    """數量留白的意思是「這格沒填」，不是「庫存 0」。新治具沒有原本的數字，才當 0。"""
+    with api_client(fixture_excel_module, fixture_excel_module.router, user_id=1) as (client, Session):
+        _add_m2_fixture(Session)
+
+        response = _import_rows(client, [
+            {"介面": "M.2", "型態": "2280", "現有數量": blank, "缺貨數": blank, "備註": "有更新"},
+            {"介面": "RJ45", "型態": "1GbE", "現有數量": blank, "缺貨數": blank, "備註": ""},
+        ])
+
+        assert response.status_code == 200
+        assert _stock(Session) == {"M.2": (8, 2), "RJ45": (0, 0)}
+        with Session() as db:
+            assert db.query(Fixture).filter_by(interface_type="M.2").one().note == "有更新"
+
+
+@pytest.mark.parametrize("column", ["現有數量", "缺貨數"])
+@pytest.mark.parametrize("bad", ["十", "3個", 2.5, -0.5, -1, True, "inf", "N/A", "#DIV/0!"])
+def test_import_rejects_whole_file_when_quantity_is_unreadable(api_client, column, bad):
+    """有一格數量看不懂就整份不匯入，並說出是第幾列、哪一欄。
+
+    前一列是好的、也要一起擋下；中間隔一列空白，確認報的列號跟 Excel 左邊看到的一樣。
+    """
+    good = {"介面": "RJ45", "型態": "1GbE", "現有數量": 4, "缺貨數": 0}
+    empty = dict.fromkeys(good)
+    with api_client(fixture_excel_module, fixture_excel_module.router, user_id=1) as (client, Session):
+        _add_m2_fixture(Session)
+
+        response = _import_rows(client, [
+            good,
+            empty,
+            {"介面": "M.2", "型態": "2280", "現有數量": 5, "缺貨數": 1, column: bad},
+        ])
+
+        assert response.status_code == 400
+        assert "第 4 列" in response.json()["detail"]
+        assert column in response.json()["detail"]
+        assert _stock(Session) == {"M.2": (8, 2)}
+
+
+def test_import_updates_both_quantities_from_numbers_or_numeric_text(api_client):
+    with api_client(fixture_excel_module, fixture_excel_module.router, user_id=1) as (client, Session):
+        _add_m2_fixture(Session)
+
+        response = _import_rows(client, [
+            {"介面": "M.2", "型態": "2280", "現有數量": 5, "缺貨數": "3"},
+        ])
+
+        assert response.status_code == 200
+        assert _stock(Session) == {"M.2": (5, 3)}
+
+
+def test_exported_file_imports_back_without_changing_stock(api_client):
+    with api_client(fixture_excel_module, fixture_excel_module.router, user_id=1) as (client, Session):
+        _add_m2_fixture(Session)
+        exported = client.get("/api/fixtures/export")
+
+        response = client.post(
+            "/api/fixtures/import",
+            files={"file": ("fixtures_export.xlsx", exported.content)},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["updated"] == 1
+        assert _stock(Session) == {"M.2": (8, 2)}
