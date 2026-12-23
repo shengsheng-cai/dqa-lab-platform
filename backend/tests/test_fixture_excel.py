@@ -1,6 +1,7 @@
 """治具 Excel adapter 的資料完整性測試。"""
 
 import io
+import zipfile
 
 import pandas as pd
 import pytest
@@ -269,4 +270,37 @@ def test_exported_file_imports_back_without_changing_stock(api_client):
 
         assert response.status_code == 200
         assert response.json()["updated"] == 1
+        assert _stock(Session) == {"M.2": (8, 2)}
+
+
+def _zip_without_workbook() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a.txt", "x")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not an excel file",
+        b"",
+        # 舊版 .xls 的檔頭；後端沒有裝讀它的套件
+        bytes.fromhex("D0CF11E0A1B11AE1") + bytes(600),
+        _zip_without_workbook(),
+    ],
+    ids=["garbage", "empty", "xls", "zip"],
+)
+def test_import_rejects_unreadable_file_as_bad_request(api_client, content):
+    """讀不出來是檔案的問題，不是伺服器壞掉：回 400 並請人改用 .xlsx。"""
+    with api_client(fixture_excel_module, fixture_excel_module.router, user_id=1) as (client, Session):
+        _add_m2_fixture(Session)
+
+        response = client.post(
+            "/api/fixtures/import",
+            files={"file": ("fixtures.xlsx", content)},
+        )
+
+        assert response.status_code == 400
+        assert ".xlsx" in response.json()["detail"]
         assert _stock(Session) == {"M.2": (8, 2)}

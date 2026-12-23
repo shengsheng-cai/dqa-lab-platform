@@ -17,8 +17,10 @@ export default function ImportModal({ onClose, onSuccess }) {
   const handleFile = (f) => {
     if (!f) return;
     const ext = f.name.split(".").pop().toLowerCase();
-    if (!["xlsx", "xls"].includes(ext)) {
-      setError("請上傳 .xlsx 或 .xls 檔案");
+    if (ext !== "xlsx") {
+      // 先前選好的檔案一起清掉，否則畫面在說這個檔不行、按鈕卻還能送出上一個
+      setFile(null);
+      setError(ext === "xls" ? "不支援 .xls，請先用 Excel 另存成 .xlsx" : "請上傳 .xlsx 檔案");
       return;
     }
     setFile(f);
@@ -161,9 +163,13 @@ export default function ImportModal({ onClose, onSuccess }) {
       <input
         id="fixture-file-input"
         type="file"
-        accept=".xlsx,.xls"
+        accept=".xlsx"
         style={{ display: "none" }}
-        onChange={(e) => handleFile(e.target.files[0])}
+        onChange={(e) => {
+          handleFile(e.target.files[0]);
+          // 清掉欄位值，之後再選同一個檔才會觸發 change
+          e.target.value = "";
+        }}
       />
       {file ? (
         <>
@@ -182,7 +188,7 @@ export default function ImportModal({ onClose, onSuccess }) {
             拖曳 Excel 到這裡
           </div>
           <div style={{ fontSize: 11, color: "#8b949e", marginTop: 4 }}>
-            支援 .xlsx / .xls
+            支援 .xlsx
           </div>
         </>
       )}

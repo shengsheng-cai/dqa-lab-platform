@@ -74,6 +74,23 @@ def _require_excel_dependencies() -> None:
         raise HTTPException(status_code=500, detail="需要安裝 pandas 和 openpyxl")
 
 
+def _read_workbook(contents: bytes):
+    """讀上傳的活頁簿；讀不出來是檔案的問題，回 400 而不是伺服器錯誤。"""
+    try:
+        with pd.ExcelFile(io.BytesIO(contents), engine="openpyxl") as workbook:
+            dataframe = workbook.parse(header=0)
+            # pandas 預設把留白、「N/A」和公式錯誤都讀成同一種空值。這一份只有公式錯誤是空值，
+            # 留白是空字串，數量欄才分得出「沒填」和「看不懂」。
+            unconverted = workbook.parse(header=0, keep_default_na=False)
+    except Exception as error:
+        # 壞檔丟出的例外種類很雜（壓縮檔、XML、缺工作表都不同），這裡只做讀檔，一律當成檔案問題
+        raise HTTPException(
+            status_code=400,
+            detail="讀不出這個檔案，沒有匯入任何資料。請用 Excel 另存成 .xlsx 再上傳",
+        ) from error
+    return dataframe, unconverted
+
+
 def _fixture_excel_row(fixture: Fixture, keeper_names: dict[int, str] | None = None) -> dict:
     # 保管人要匯出「那個人現在叫什麼」，不是連結當下存下來的快照。匯出的檔案會被改一改
     # 再匯入回來，那時是拿名字去對人；匯出舊名字的話，改過名的人會對不回自己。
@@ -342,11 +359,7 @@ async def import_fixtures(
     _require_excel_dependencies()
     user = current_user(request)
     contents = await file.read()
-    with pd.ExcelFile(io.BytesIO(contents)) as workbook:
-        dataframe = workbook.parse(header=0)
-        # pandas 預設把留白、「N/A」和公式錯誤都讀成同一種空值。這一份只有公式錯誤是空值，
-        # 留白是空字串，數量欄才分得出「沒填」和「看不懂」。
-        unconverted = workbook.parse(header=0, keep_default_na=False)
+    dataframe, unconverted = await asyncio.to_thread(_read_workbook, contents)
 
     normalized_columns = {str(column).strip().lower(): column for column in dataframe.columns}
     column_map = {}
