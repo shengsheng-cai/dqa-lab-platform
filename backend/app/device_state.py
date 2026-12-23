@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import random
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from .auto_steps import newly_done_steps
 from .constants import AMBIENT_HUMIDITY, AMBIENT_TEMP
 from .models import DeviceState, SessionLocal, SopExecution
 from .utils import _now_utc, _now_utc_naive, parse_iso_utc, total_pause_seconds
@@ -56,7 +58,8 @@ def _idle_patch() -> dict[str, Any]:
         "dwell_low_start": None,
         "stab_start": None,
         "dwell_half_fired": False,
-        "completed_steps": 0,
+        "completed_step_ids": (),
+        "manual_mode": False,
         "total_steps": 0,
         "active_execution_id": None,
         "skip_push": False,
@@ -102,7 +105,10 @@ def _save(
         state.running_sop_name = item.get("running_sop_name")
         state.standard_id = item.get("standard_id")
         state.active_sop_json = item.get("active_sop_json")
-        state.completed_steps = item.get("completed_steps", 0)
+        done = list(item.get("completed_step_ids") or ())
+        state.completed_step_ids = json.dumps(done)
+        state.completed_steps = len(done)
+        state.manual_mode = item.get("manual_mode", False)
         state.total_steps = item.get("total_steps", 0)
         state.operator = item.get("operator", "")
         state.operator_user_id = item.get("operator_user_id")
@@ -183,7 +189,8 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "running_sop_id": state.running_sop_id,
                 "standard_id": state.standard_id,
                 "active_sop_json": state.active_sop_json,
-                "completed_steps": state.completed_steps or 0,
+                "completed_step_ids": tuple(json.loads(state.completed_step_ids or "[]")),
+                "manual_mode": bool(state.manual_mode),
                 "total_steps": state.total_steps or 0,
                 "started_at": started_at,
                 "operator": state.operator or "",
@@ -368,10 +375,10 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 ),
                 "sim_phase": "ramp_to_ambient",
                 "sim_cycle": 0,
-                "skip_push": not notify,
+                "skip_push": not notify or bool(before.get("manual_mode")),
             }
             if not cancelled:
-                after["completed_steps"] = 0
+                after["completed_step_ids"] = ()
                 after["standard_id"] = None
             # 收尾前把最後一段暫停結算掉，FINISHING 期間估算才不會一直往後飄
             after["pause_accum_seconds"] = total_pause_seconds(before, _now_utc())
@@ -441,7 +448,7 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "running_sop_id": None,
                 "running_sop_name": "🚨 緊急停止中 - 待確認安全",
                 "active_sop_json": None,
-                "completed_steps": 0,
+                "completed_step_ids": (),
                 "started_at": None,
                 "total_steps": 0,
                 "operator": "",
@@ -479,13 +486,21 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         dwell_high_start: datetime.datetime | str | None | object = _UNSET,
         dwell_low_start: datetime.datetime | str | None | object = _UNSET,
         stab_start: datetime.datetime | str | None | object = _UNSET,
-        completed_steps: int | object = _UNSET,
+        manual_mode: bool | object = _UNSET,
+        check_steps: Iterable[int] = (),
+        uncheck_steps: Iterable[int] = (),
+        jumped: bool = False,
         expected_statuses: Sequence[str] | None = None,
         expected_sim_phase: str | None | object = _UNSET,
         complete: bool = False,
         checkpoint: bool = False,
     ) -> TransitionResult:
-        """套用一次 simulator/driver 進展；complete=True 時原子清回 IDLE。"""
+        """套用一次 simulator/driver 進展；complete=True 時原子清回 IDLE。
+
+        步驟只收「勾哪幾步、取消哪幾步」，不收整份清單：模擬器與幾個瀏覽器會同時寫，
+        收整份的話，晚到的那份會蓋掉別人剛勾的。自動步驟在這裡照相位變化補上；
+        jumped=True 代表相位是人跳過去的，被跳過的步驟不算做到。
+        """
         lock = self._lock_for(device_id)
         if lock is None:
             return self._result(False, "missing", {}, {})
@@ -510,11 +525,18 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "dwell_high_start": dwell_high_start,
                 "dwell_low_start": dwell_low_start,
                 "stab_start": stab_start,
-                "completed_steps": completed_steps,
+                "manual_mode": manual_mode,
             }
             for field, value in values.items():
                 if value is not _UNSET:
                     after[field] = value
+
+            done = set(before.get("completed_step_ids") or ())
+            changed = (
+                done | newly_done_steps(before, after, jumped=jumped) | set(check_steps)
+            ) - set(uncheck_steps)
+            if changed != done:
+                after["completed_step_ids"] = tuple(sorted(changed))
 
             reason = "completed" if complete else "advanced"
             if complete:

@@ -285,6 +285,8 @@ with SessionLocal() as db:
                 sim_cycle=0,
                 started_at=_dt(hours=2),
                 dwell_high_start=_dt(minutes=24),
+                completed_step_ids="[1, 2]",
+                completed_steps=2,
                 active_execution_id=ex1.id,
             ),
             DeviceState(
@@ -300,6 +302,8 @@ with SessionLocal() as db:
                 sim_cycle=0,
                 started_at=_dt(hours=4, minutes=26),
                 dwell_low_start=_dt(minutes=24),
+                completed_step_ids="[1, 2, 3]",
+                completed_steps=3,
                 active_execution_id=ex2.id,
             ),
             DeviceState(device_id="CH-03", status="IDLE", temperature=25.0, humidity=55.0),

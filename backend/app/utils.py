@@ -143,6 +143,16 @@ def round_reading(value: Optional[float]) -> Optional[float]:
     return None if value is None else round(value, 2)
 
 
+def primary_setpoint(sop_data: dict):
+    """這支 SOP 的主設定點：雙溫是高溫那端，單溫就是它唯一的那個點。
+
+    單溫冷測（如 Test Ab −40°C）只填 low_temperature 與 target_temperature，
+    所以這裡會回傳負值——名字不叫 high 就是為了不讓人以為冷測會回 None。
+    """
+    v = sop_data.get("high_temperature")
+    return v if v is not None else sop_data.get("target_temperature")
+
+
 def ramp_rate_from_sop(active_sop_json) -> float:
     """從 active_sop_json 取升降溫速率（°C/min）；取不到或不是正數時退回 1.0。
 

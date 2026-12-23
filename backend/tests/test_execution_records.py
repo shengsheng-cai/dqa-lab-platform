@@ -11,50 +11,13 @@ import asyncio
 import datetime
 
 import pytest
-from fastapi import FastAPI, Request
-from fastapi.testclient import TestClient
-from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.device_state import DeviceStateManager
-from app.devices import router as devices_router
 from app.models import DeviceData, Schedule, ScheduleStatus, SopExecution
 from app.reports import _fetch_execution_data
-from app.schedules import router as schedules_router
-from app.sop import router as sop_router
 from app.utils import _now_utc_naive
 
 DEVICE = "CH-01"
 SOP_ID = "iec60068_ab_-40_16h"
-
-
-@pytest.fixture()
-def lab(patched_session, monkeypatch):
-    """一台待機設備加上真的路由，回傳 (client, Session, states)。"""
-    async def _no_push(*_a, **_kw):
-        return None
-
-    monkeypatch.setattr("app.devices.push_message", _no_push)
-    with patched_session(
-        "app.schedule_service", "app.sop", "app.device_state", "app.utils",
-        "app.schedules", "app.devices",
-    ) as Session:
-        states = DeviceStateManager(
-            {DEVICE: {"status": "IDLE", "temperature": 25.0, "humidity": 55.0}}
-        )
-        app = FastAPI()
-
-        class AdminMiddleware(BaseHTTPMiddleware):
-            async def dispatch(self, request: Request, call_next):
-                request.state.user_role = "admin"
-                return await call_next(request)
-
-        app.add_middleware(AdminMiddleware)
-        app.include_router(sop_router)
-        app.include_router(devices_router)
-        app.include_router(schedules_router)
-        app.state.DEVICE_STATE = states
-        app.state.AICM_CACHE = states
-        yield TestClient(app), Session, states
 
 
 def _ok(resp):

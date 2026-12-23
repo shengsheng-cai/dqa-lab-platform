@@ -150,3 +150,42 @@ def patched_session():
                 engine.dispose()
 
     return _make
+
+
+@pytest.fixture()
+def lab(patched_session, monkeypatch):
+    """CH-01、CH-02 兩台待機設備加上真的路由，回傳 (client, Session, states)。
+
+    給「啟動、操作、停止一次測試」這類跨模組的流程用。這條流程多一個會寫資料庫的模組時，
+    要補進下面的清單，漏掉的那個會寫進真實的 aicm.db。
+    """
+    from app.devices import router as devices_router
+    from app.schedules import router as schedules_router
+    from app.sop import router as sop_router
+
+    async def _no_push(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr("app.devices.push_message", _no_push)
+    with patched_session(
+        "app.schedule_service", "app.sop", "app.device_state", "app.utils",
+        "app.schedules", "app.devices",
+    ) as Session:
+        states = DeviceStateManager({
+            device_id: {"status": "IDLE", "temperature": 25.0, "humidity": 55.0}
+            for device_id in ("CH-01", "CH-02")
+        })
+        app = FastAPI()
+
+        class AdminMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request: Request, call_next):
+                request.state.user_role = "admin"
+                return await call_next(request)
+
+        app.add_middleware(AdminMiddleware)
+        app.include_router(sop_router)
+        app.include_router(devices_router)
+        app.include_router(schedules_router)
+        app.state.DEVICE_STATE = states
+        app.state.AICM_CACHE = states
+        yield TestClient(app), Session, states

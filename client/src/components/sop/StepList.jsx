@@ -3,7 +3,7 @@ import React, { useMemo } from "react";
 // 步驟名稱後面的補充說明（自動、選填）：純文字，不做成徽章
 const noteStyle = { marginLeft: 6, fontSize: 11, fontWeight: 400, color: "#8b949e" };
 
-const StepList = ({ steps, completedSteps, onToggle, manualMode = false, isAdmin = false, savedExecutionId = null, uploadPhoto, photoUploading }) => {
+const StepList = ({ steps, completedSteps, onToggle, editable = false, manualMode = false, isAdmin = false, savedExecutionId = null, uploadPhoto, photoUploading }) => {
   const totalSteps = steps.length;
   const doneCnt = Object.values(completedSteps).filter(Boolean).length;
   const allStepsDone = totalSteps > 0 && doneCnt === totalSteps;
@@ -41,6 +41,9 @@ const StepList = ({ steps, completedSteps, onToggle, manualMode = false, isAdmin
         const unlocked = unlockedMap[idx];
         const checked = !!completedSteps[step.step_id];
         const isAuto = !!step.auto_trigger;
+        // editable：管理者而且測試進行中。手動模式是整台設備的狀態，訪客也看得到，不代表他能勾
+        const byHand = editable && (!isAuto || manualMode);
+        const canToggle = byHand && unlocked;
         return (
           <label
             key={step.step_id}
@@ -49,15 +52,15 @@ const StepList = ({ steps, completedSteps, onToggle, manualMode = false, isAdmin
               alignItems: "flex-start",
               gap: 10,
               marginBottom: 12,
-              cursor: (isAuto && !manualMode) ? "default" : unlocked ? "pointer" : "not-allowed",
+              cursor: !byHand ? "default" : unlocked ? "pointer" : "not-allowed",
               color: checked ? "#57ab5a" : "#cdd9e5",
             }}
           >
             <input
               type="checkbox"
               checked={checked}
-              disabled={(isAuto && !manualMode) || !unlocked}
-              onChange={() => ((!isAuto || manualMode) && unlocked) && onToggle(step.step_id, idx)}
+              disabled={!canToggle}
+              onChange={() => onToggle(step.step_id)}
               style={{
                 marginTop: 3,
                 accentColor: "#57ab5a",

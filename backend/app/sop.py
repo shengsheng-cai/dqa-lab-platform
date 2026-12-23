@@ -14,7 +14,7 @@ from .models import (
     User, Schedule, ScheduleStatus, DeviceBlockedPeriod,
 )
 from .standards import STANDARDS_AND_SOPS, get_standard_tree
-from .constants import DEVICE_IDS
+from .constants import DEFAULT_TEMP_TOLERANCE, DEVICE_IDS
 from .schedule_service import (
     ScheduleStartActor,
     running_schedule_for_device,
@@ -88,7 +88,7 @@ def get_standards_tree():
                     "humidity_control": test_data.get("humidity_control", False),
                     "power_on": test_data.get("power_on", False),
                     "reference": test_data.get("reference", ""),
-                    "temp_tolerance": test_data.get("temp_tolerance", 2.0),
+                    "temp_tolerance": test_data.get("temp_tolerance", DEFAULT_TEMP_TOLERANCE),
                     "humi_tolerance": test_data.get("humi_tolerance", 3.0),
                     "steps": test_data.get("steps", []),
                 }

@@ -14,9 +14,9 @@ from reportlab.platypus import (
 )
 from .models import SessionLocal, Schedule, SopExecution, StepRecord, DeviceData
 from .standards import STANDARDS_AND_SOPS
-from .constants import DEVICE_IDS
+from .constants import DEFAULT_TEMP_TOLERANCE, DEVICE_IDS
 from . import uncertainty as unc
-from .utils import _now_utc
+from .utils import _now_utc, primary_setpoint
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -48,16 +48,6 @@ def _row(output: io.BytesIO, label: str, value):
     _write(output, f"  {label:<30}{value}")
 
 
-def _primary_setpoint(sop_data: dict):
-    """這支 SOP 的主設定點：雙溫是高溫那端，單溫就是它唯一的那個點。
-
-    單溫冷測（如 Test Ab −40°C）只填 low_temperature 與 target_temperature，
-    所以這裡會回傳負值——名字不叫 high 就是為了不讓人以為冷測會回 None。
-    """
-    v = sop_data.get("high_temperature")
-    return v if v is not None else sop_data.get("target_temperature")
-
-
 # 雙溫的兩端只有這一份名字與順序（高溫在前），段名與目標溫度列都吃它
 TEMP_SEGMENT_NAMES = (("高溫", "High"), ("低溫", "Low"))
 
@@ -71,13 +61,13 @@ def _temperature_segments(sop_data: dict) -> list[tuple[str, str, float]]:
     單溫測試只有一段，但段名照樣寫出是冷測還是熱測——不分段和不標形狀是兩件事，
     同一份報告的條件節已經寫「目標低溫 −40°C」，統計節不該又回到中性的說法。
     """
-    high = _primary_setpoint(sop_data)
+    high = primary_setpoint(sop_data)
     low = sop_data.get("low_temperature")
     # 算不算雙溫跟模擬器同一條判準（`simulator.py` 的 is_two_temp、`utils.py` 的
     # curve_total_minutes 都是差距超過 0.1 才算兩段），不然模擬器只跑一段的測試，
     # 報告會多長出一段從來沒發生過的低溫統計。
     # 另外單溫的低溫測試（如 Test Ab −40°C）只填 low_temperature 與 target_temperature，
-    # 而 _primary_setpoint 會退回 target_temperature，兩邊本來就拿到同一個值。
+    # 而 primary_setpoint 會退回 target_temperature，兩邊本來就拿到同一個值。
     if high is not None and low is not None and abs(float(high) - float(low)) > 0.1:
         return [
             (zh, en, float(value))
@@ -97,7 +87,7 @@ def _setpoint_rows(sop_data: dict) -> list[tuple[str, str]]:
     """「測試條件」那節的目標溫度列，依這支 SOP 真正有幾個設定點決定標籤。
 
     以前固定印「目標高溫」與「目標低溫」兩列，而單溫冷測只填 low_temperature 與
-    target_temperature，`_primary_setpoint` 會退回那個負值——於是 24 支冷測的報告都
+    target_temperature，`primary_setpoint` 會退回那個負值——於是 24 支冷測的報告都
     印成「目標高溫 −40°C」，一個叫高溫的欄位寫著零下四十度。熱測則兩列印同一個值。
     """
     segments = _temperature_segments(sop_data)
@@ -256,7 +246,7 @@ def _build_report_content(execution, steps, device_records, sop_data, truncated,
     每個溫度段的統計與不確定度，雙溫循環會有兩段。
     """
     device_id = execution.device_id or DEVICE_IDS[0]
-    temp_tolerance = sop_data.get("temp_tolerance", 2.0)
+    temp_tolerance = sop_data.get("temp_tolerance", DEFAULT_TEMP_TOLERANCE)
     humi_tolerance = sop_data.get("humi_tolerance", 3.0)
     humi_target = sop_data.get("humidity_rh_percent")
 

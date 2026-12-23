@@ -386,6 +386,8 @@ class DeviceState(Base):
     running_sop_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     standard_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     active_sop_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # 已完成的步驟編號（JSON 陣列）；completed_steps 是它的個數，只由 device_state 一起寫入
+    completed_step_ids: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     completed_steps: Mapped[int] = mapped_column(Integer, default=0)
     total_steps: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     started_at: Mapped[Optional[datetime.datetime]] = mapped_column(
@@ -393,6 +395,8 @@ class DeviceState(Base):
     )
     operator: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     operator_user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 手動模式（除錯用）：自動步驟也能用手勾，停止後不推播。只管這一次測試
+    manual_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     skip_push: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     # --- 執行紀錄 ID（重啟後可恢復，避免 test_ended_at 寫入失敗）---

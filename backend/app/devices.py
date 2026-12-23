@@ -12,6 +12,7 @@ from .utils import (
     _now_utc, _now_utc_naive, parse_iso_utc, device_free_at, round_reading,
 )
 from .auth import require_admin, current_user
+from .auto_steps import step_ids
 from .audit_log import log_audit
 from .schedule_service import list_running_schedules
 
@@ -86,12 +87,13 @@ class DeviceOut(BaseModel):
     device_id: str
     active_sop_json: Optional[str] = None
     completed_steps: int
+    completed_step_ids: list[int]
+    manual_mode: bool
     total_steps: int
     started_at: Optional[str] = None
     estimated_end_at: Optional[str] = None
     sim_cycle: int
     sim_phase: SimPhase
-    dwell_half_fired: bool
     # 有值代表這台身上有還沒結案的排程。純粹是顯示用的說明，不得拿來擋操作——
     # 會擋啟動的只有 maintenance_blocked。
     running_schedule_note: Optional[str] = None
@@ -175,7 +177,9 @@ def build_device_list(cache: dict) -> list:
             ),
             "timestamp": now,
             "active_sop_json": item.get("active_sop_json"),
-            "completed_steps": item.get("completed_steps", 0),
+            "completed_steps": len(item.get("completed_step_ids", ())),
+            "completed_step_ids": list(item.get("completed_step_ids", ())),
+            "manual_mode": item.get("manual_mode", False),
             "total_steps": item.get("total_steps", 0),
             "started_at": item.get("started_at").isoformat()
             if item.get("started_at")
@@ -183,7 +187,6 @@ def build_device_list(cache: dict) -> list:
             "estimated_end_at": _calc_estimated_end_at(item),
             "sim_cycle": item.get("sim_cycle", 0),
             "sim_phase": item.get("sim_phase", "idle"),
-            "dwell_half_fired": item.get("dwell_half_fired", False),
             "running_schedule_note": schedule_notes.get(device_id),
             "maintenance_blocked": maintenance is not None,
             "maintenance_reason": maintenance.reason if maintenance else None,
@@ -319,7 +322,7 @@ def _record_emergency_stop(db, device_id: str, device: dict, user_id, role):
             temperature=round_reading(device.get("temperature")),
             humidity=device.get("humidity"),
             note=f"操作人員觸發緊急停止（{operator}）",
-            completed_steps=device.get("completed_steps", 0),
+            completed_steps=len(device.get("completed_step_ids", ())),
             total_steps=device.get("total_steps", 0),
             created_at=_now_utc_naive(),
         )
@@ -371,7 +374,12 @@ async def emergency_stop(device_id: str, request: Request, _: None = Depends(req
 
 
 class ProgressPayload(BaseModel):
-    completed: int = 0
+    step_id: int
+    completed: bool
+
+
+class ManualModePayload(BaseModel):
+    enabled: bool
 
 
 class SetPhasePayload(BaseModel):
@@ -384,6 +392,23 @@ _VALID_PHASES = {
 }
 
 
+_RUNNING_STATUSES = ("RUNNING", "PAUSED")
+
+
+def _not_running_error() -> HTTPException:
+    return HTTPException(status_code=400, detail="設備未在執行中")
+
+
+async def _advance_running(states, device_id: str, **changes):
+    """人在測試進行中改設備狀態，立刻落盤；測試已經結束就回 400。"""
+    result = await states.advance(
+        device_id, expected_statuses=_RUNNING_STATUSES, checkpoint=True, **changes,
+    )
+    if result.reason == "stale_status":
+        raise _not_running_error()
+    return result
+
+
 @router.post("/api/devices/{device_id}/set-phase", include_in_schema=False)
 async def set_phase(device_id: str, payload: SetPhasePayload, request: Request, _: None = Depends(require_admin)):
     """管理員手動跳相位（用於 demo / 手動接管）"""
@@ -391,27 +416,40 @@ async def set_phase(device_id: str, payload: SetPhasePayload, request: Request, 
     _get_device(states, device_id)
     if payload.phase not in _VALID_PHASES:
         raise HTTPException(status_code=400, detail=f"無效的 phase：{payload.phase}")
-    result = await states.advance(
-        device_id,
-        sim_phase=payload.phase,
-        expected_statuses=("RUNNING", "PAUSED"),
-        checkpoint=True,
-    )
-    if result.reason == "stale_status":
-        raise HTTPException(status_code=400, detail="設備未在執行中")
+    await _advance_running(states, device_id, sim_phase=payload.phase, jumped=True)
     return {"status": "success", "sim_phase": payload.phase}
 
 
 @router.post("/api/devices/{device_id}/progress", include_in_schema=False)
 async def update_progress(device_id: str, payload: ProgressPayload, request: Request, _: None = Depends(require_admin)):
+    """勾選或取消一個步驟；取消時後面的步驟一起清掉，因為後面是建立在這一步之上的。"""
+    states = request.app.state.DEVICE_STATE
+    device = _get_device(states, device_id)
+    if device.get("status") not in _RUNNING_STATUSES:
+        raise _not_running_error()
+    steps = step_ids(device)
+    if payload.step_id not in steps:
+        raise HTTPException(status_code=404, detail=f"這個測試沒有步驟 {payload.step_id}")
+    if payload.completed:
+        change = {"check_steps": [payload.step_id]}
+    else:
+        change = {"uncheck_steps": steps[steps.index(payload.step_id):]}
+    result = await _advance_running(states, device_id, **change)
+    return {
+        "status": "success",
+        "completed_step_ids": list(result.after.get("completed_step_ids", ())),
+    }
+
+
+@router.post("/api/devices/{device_id}/manual-mode", include_in_schema=False)
+async def set_manual_mode(
+    device_id: str, payload: ManualModePayload, request: Request, _: None = Depends(require_admin),
+):
+    """開關這台設備的手動模式；測試結束就自動關掉。"""
     states = request.app.state.DEVICE_STATE
     _get_device(states, device_id)
-    await states.advance(
-        device_id,
-        completed_steps=payload.completed,
-        checkpoint=True,
-    )
-    return {"status": "success", "completed_steps": payload.completed}
+    await _advance_running(states, device_id, manual_mode=payload.enabled)
+    return {"status": "success", "manual_mode": payload.enabled}
 
 
 @router.post("/api/stop/{device_id}/pause")
@@ -425,10 +463,10 @@ async def pause_test(device_id: str, request: Request, _: None = Depends(require
 
 
 @router.post("/api/stop/{device_id}/normal")
-async def normal_stop(device_id: str, request: Request, skip_push: bool = False, _: None = Depends(require_admin)):
+async def normal_stop(device_id: str, request: Request, _: None = Depends(require_admin)):
     states = request.app.state.DEVICE_STATE
     _get_device(states, device_id)
-    result = await states.finish(device_id, notify=not skip_push)
+    result = await states.finish(device_id)
     if not result.changed:
         raise HTTPException(status_code=400, detail=f"{device_id} 非執行中狀態，無法停止")
     return {"status": "success"}

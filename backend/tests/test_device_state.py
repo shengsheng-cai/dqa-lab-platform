@@ -309,20 +309,20 @@ def test_finish_from_paused_settles_pause(patched_session):
 
 def test_finish_keeps_normal_and_cancelled_semantics(patched_session):
     with patched_session("app.device_state"):
-        normal = _manager("RUNNING", completed_steps=3, standard_id="sop-1")
+        normal = _manager("RUNNING", completed_step_ids=(1, 2, 3), standard_id="sop-1")
         result = asyncio.run(normal.finish("CH-01"))
 
         assert result.after["status"] == "FINISHING"
         assert result.after["running_sop_name"] == "系統自動降溫收尾中..."
-        assert result.after["completed_steps"] == 0
+        assert result.after["completed_step_ids"] == ()
         assert result.after["standard_id"] is None
         assert result.after["skip_push"] is False
 
-        cancelled = _manager("PAUSED", completed_steps=3, standard_id="sop-1")
+        cancelled = _manager("PAUSED", completed_step_ids=(1, 2, 3), standard_id="sop-1")
         result = asyncio.run(cancelled.finish("CH-01", cancelled=True, notify=False))
 
         assert result.after["running_sop_name"] == "排程取消，降溫收尾中..."
-        assert result.after["completed_steps"] == 3
+        assert result.after["completed_step_ids"] == (1, 2, 3)
         assert result.after["standard_id"] == "sop-1"
         assert result.after["skip_push"] is True
 
@@ -429,7 +429,7 @@ def test_advance_updates_typed_fields_and_complete_clears_state(patched_session)
             sim_phase="dwell_high",
             sim_cycle=2,
             dwell_half_fired=True,
-            completed_steps=3,
+            check_steps=[1, 2, 3],
             checkpoint=True,
         ))
         completed = asyncio.run(states.advance(
@@ -441,7 +441,7 @@ def test_advance_updates_typed_fields_and_complete_clears_state(patched_session)
         ))
 
         assert advanced.after["temperature"] == -10.0
-        assert advanced.after["completed_steps"] == 3
+        assert advanced.after["completed_step_ids"] == (1, 2, 3)
         assert completed.reason == "completed"
         assert completed.before["active_execution_id"] == 44
         assert completed.before["running_sop_name"] == "低溫測試"
