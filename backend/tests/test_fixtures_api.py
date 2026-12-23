@@ -1,6 +1,6 @@
 """
 T-15: fixtures API 補充測試
-- delete_fixture：有 reserved/loaned 借用時不可刪除
+- delete_fixture：有 reserved/loaned 借用、或還有待到貨的採購單時不可刪除
 - update_inventory：負數盤點擋下、歸零合法；有借出或預約在外時不收盤點
 - 更正舊盤點：只補差額，盤點之後的到貨、遺失、重新盤點都不會被蓋掉
 - 整批盤點：全部存或全部不存，失敗時說出是哪一種治具
@@ -13,7 +13,7 @@ import pytest
 
 from app.fixture_lifecycle import adjust_fixture_quantity
 from app.fixtures import router as fixtures_router
-from app.models import AuditLog, Fixture, FixtureInventoryLog, FixtureLoan, User
+from app.models import AuditLog, Fixture, FixtureInventoryLog, FixtureLoan, PurchaseOrder, User
 from app.utils import _now_utc_naive
 
 
@@ -106,6 +106,41 @@ def test_delete_fixture_blocks_reserved_loan(admin_client):
 
     assert resp.status_code == 400
     assert "借出/預約未結束" in resp.json()["detail"]
+
+
+def _seed_purchase_orders(Session, fixture_id: int, *statuses: str) -> None:
+    with Session() as db:
+        db.add_all(PurchaseOrder(fixture_id=fixture_id, quantity=3, status=s) for s in statuses)
+        db.commit()
+
+
+def test_delete_fixture_blocks_pending_purchase_orders(admin_client):
+    """還有採購單待到貨時不能刪治具，並說出還有幾筆；已到貨的不算。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session)
+    _seed_purchase_orders(Session, fixture_id, "pending", "pending", "arrived")
+
+    resp = client.delete(f"/api/fixtures/{fixture_id}")
+
+    assert resp.status_code == 400
+    assert "還有 2 筆待到貨" in resp.json()["detail"]
+    with Session() as db:
+        assert db.get(Fixture, fixture_id).is_active
+
+
+def test_delete_fixture_ignores_closed_and_other_fixtures_orders(admin_client):
+    """已到貨、已取消的採購單，以及別種治具的待到貨，都不該擋住刪除。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session)
+    other_id = _seed_plain_fixture(Session)
+    _seed_purchase_orders(Session, fixture_id, "arrived", "cancelled")
+    _seed_purchase_orders(Session, other_id, "pending")
+
+    resp = client.delete(f"/api/fixtures/{fixture_id}")
+
+    assert resp.status_code == 200
+    with Session() as db:
+        assert not db.get(Fixture, fixture_id).is_active
 
 
 def test_create_loan_rejects_unknown_borrower(admin_client):

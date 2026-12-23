@@ -154,6 +154,17 @@ def update_purchase_order(order_id: int, body: PurchaseOrderUpdate, request: Req
 
         audit_detail = f"更新採購單 #{order_id}"
         if body.status == PURCHASE_ARRIVED and order.status != PURCHASE_ARRIVED:
+            fixture = (
+                db.query(Fixture)
+                .filter(Fixture.id == order.fixture_id, Fixture.is_active)
+                .first()
+            )
+            # 刪治具時已經會擋，但以前刪掉的治具可能還留著採購單
+            if not fixture:
+                raise HTTPException(
+                    status_code=409,
+                    detail="治具已刪除，無法到貨入庫，請刪除這張採購單",
+                )
             order.status = PURCHASE_ARRIVED
             order.arrived_at = _now_utc_naive()
             # 累加庫存
@@ -161,10 +172,8 @@ def update_purchase_order(order_id: int, body: PurchaseOrderUpdate, request: Req
                 body.arrived_quantity if body.arrived_quantity is not None
                 else order.quantity
             )
-            fixture = db.query(Fixture).filter(Fixture.id == order.fixture_id).first()
-            if fixture:
-                adjust_fixture_quantity(fixture, arrived_qty)
-                fixture.shortage = max(0, (fixture.shortage or 0) - arrived_qty)
+            adjust_fixture_quantity(fixture, arrived_qty)
+            fixture.shortage = max(0, (fixture.shortage or 0) - arrived_qty)
             audit_detail = f"採購單 #{order_id} 到貨（+{arrived_qty} 入庫，治具 #{order.fixture_id}）"
         elif body.status in (PURCHASE_PENDING, PURCHASE_CANCELLED):
             order.status = body.status

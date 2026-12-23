@@ -2,7 +2,7 @@
 T-07: purchase_orders 模組純函數與業務邏輯測試
 - _fmt_dt（純函數）
 - _order_to_dict（純函數）
-- arrived 到貨庫存累加邏輯（打真的路由）
+- arrived 到貨庫存累加邏輯（打真的路由）；治具已刪除時不得到貨
 """
 import datetime
 from types import SimpleNamespace
@@ -189,6 +189,27 @@ def test_arrived_order_cannot_reopen_and_add_stock_twice(admin_client):
     with Session() as db:
         fixture = db.query(Fixture).filter(Fixture.id == fixture_id).first()
         assert fixture.total_quantity == 13
+
+
+def test_arrival_rejected_when_fixture_was_deleted(admin_client):
+    """治具已刪除的舊採購單不能再到貨：庫存與採購單都不變，單子仍可刪除來收尾。"""
+    client, Session = admin_client
+    with Session() as db:
+        fixture = _seed_fixture(db, total_quantity=10, shortage=3)
+        fixture.is_active = False
+        order = _seed_order(db, fixture.id, quantity=3)
+        db.commit()
+        fixture_id, order_id = fixture.id, order.id
+
+    resp = client.patch(f"/api/purchase-orders/{order_id}", json={"status": "arrived"})
+
+    assert resp.status_code == 409
+    assert "治具已刪除" in resp.json()["detail"]
+    with Session() as db:
+        fixture, order = db.get(Fixture, fixture_id), db.get(PurchaseOrder, order_id)
+        assert (fixture.total_quantity, fixture.shortage) == (10, 3)
+        assert (order.status, order.arrived_at) == ("pending", None)
+    assert client.delete(f"/api/purchase-orders/{order_id}").status_code == 200
 
 
 def test_cancelled_order_is_terminal_and_cannot_be_deleted(admin_client):

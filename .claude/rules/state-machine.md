@@ -87,4 +87,5 @@ pending ──→ arrived
 - `arrived` 與 `cancelled` 都是終態，不可重新切回 `pending` 或改成另一個終態。
 - 只有 `pending` 採購單可以刪除；取消單保留作結案與稽核紀錄。
 - 第一次轉為 `arrived` 時才把到貨數量加入治具庫存；重複送出 `arrived` 不得再次入庫。
+- 治具已刪除的採購單不能轉為 `arrived`（409），只能刪除或取消。
 - 指定 `arrived_quantity` 時必須大於 0；未指定時使用採購單原始數量。

@@ -9,6 +9,7 @@ from .models import (
     Fixture,
     FixtureLoan,
     FixtureInventoryLog,
+    PurchaseOrder,
     User,
     ReturnCondition,
 )
@@ -33,6 +34,7 @@ from .fixture_lifecycle import (
     update_inventory_log_count,
     build_loan_qty_map as _build_loan_qty_map,
 )
+from .purchase_orders import PURCHASE_PENDING
 
 router = APIRouter(prefix="/api/fixtures", tags=["fixtures"])
 
@@ -752,6 +754,20 @@ def delete_fixture(fixture_id: int, request: Request, _: None = Depends(require_
             raise HTTPException(
                 status_code=400,
                 detail=f"此治具有 {active_loans} 筆借出/預約未結束，無法刪除",
+            )
+        # 貨還沒到就刪掉治具，之後按到貨，數量會加到清單上看不到的治具
+        pending_orders = (
+            db.query(PurchaseOrder)
+            .filter(
+                PurchaseOrder.fixture_id == fixture_id,
+                PurchaseOrder.status == PURCHASE_PENDING,
+            )
+            .count()
+        )
+        if pending_orders > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"還有 {pending_orders} 筆待到貨，請先確認到貨或刪除採購單",
             )
         f.is_active = False
         log_audit(db, str(u.user_id or "unknown"), u.role, "DELETE", "fixture", fixture_id,
