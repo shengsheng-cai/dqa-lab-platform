@@ -21,7 +21,7 @@ import ConfirmModal from "./components/ConfirmModal";
 import { C } from "./styles/theme";
 import { thStyle, tdStyle, btnPrimary, btnSecondary, btnRowDanger, btnRowAction, rowActions, btnBare } from "./styles/common";
 import { isUnlinkedKeeper } from "./utils/keeper";
-import { describeStocktakeCorrection, stocktakeFailureHint } from "./utils/stocktakeCorrection";
+import { describeStocktakeCorrection, invalidCountMessage, stocktakeFailureHint } from "./utils/stocktakeCorrection";
 import { fixtureBadgeStatus, isStocktakeCountable, matchesStatusFilter, scheduleLoanedQuantity } from "./utils/fixtureStatus";
 
 // 治具總表欄位多，左右內距比其他表格窄，1280 寬才放得下整列。內容預設不換行：欄寬由瀏覽器
@@ -1000,17 +1000,32 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
   };
 
   const addNewRow = () => {
-    setNewRows((p) => [...p, { _key: Date.now(), fixture_id: "", qty: "0" }]);
+    setNewRows((p) => [...p, { _key: Date.now(), fixture_id: "", qty: "" }]);
   };
 
   const handleSaveAll = async () => {
-    const invalidExisting = rows.some((row) => {
-      if (deleted.has(row.id)) return false;
-      return !isNonnegativeInteger(drafts[row.id]);
-    });
-    const invalidNew = newRows.some((row) => !isNonnegativeInteger(row.qty));
-    if (invalidExisting || invalidNew) {
-      showToast("盤點數量必須是 0 以上的整數", "error");
+    // 沒選治具的那一筆不能默默丟掉，不然畫面說「已更新」，人會以為那筆也存進去了。
+    // 選好之後治具被別人刪掉的，選單會變回沒選，一樣算沒選
+    const added = newRows.map((nr, i) => ({
+      no: i + 1,
+      qty: nr.qty,
+      fixture: allFixtures.find((f) => f.id === Number(nr.fixture_id)),
+    }));
+    const unpicked = added.filter((a) => !a.fixture);
+    if (unpicked.length > 0) {
+      showToast(`新增的第 ${unpicked.map((a) => a.no).join("、")} 筆還沒選治具`, "error", 8000);
+      return;
+    }
+    const invalidLabels = [
+      ...rows
+        .filter((r) => !deleted.has(r.id) && !isNonnegativeInteger(drafts[r.id]))
+        .map((r) => `${r.fixture_interface} ${r.fixture_form_factor}`),
+      ...added
+        .filter((a) => !isNonnegativeInteger(a.qty))
+        .map((a) => `${a.fixture.interface_type} ${a.fixture.form_factor}`),
+    ];
+    if (invalidLabels.length > 0) {
+      showToast(invalidCountMessage(invalidLabels), "error", 8000);
       return;
     }
     setSaving(true);
@@ -1021,9 +1036,7 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
           .filter((r) => !deleted.has(r.id) && Number(drafts[r.id]) !== r.counted_quantity)
           .map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, actual_quantity: Number(drafts[r.id]) })),
         deletions: rows.filter((r) => deleted.has(r.id)).map((r) => ({ log_id: r.id, fixture_id: r.fixture_id })),
-        counts: newRows
-          .filter((nr) => nr.fixture_id)
-          .map((nr) => ({ fixture_id: Number(nr.fixture_id), actual_quantity: Number(nr.qty) })),
+        counts: added.map((a) => ({ fixture_id: a.fixture.id, actual_quantity: Number(a.qty) })),
       });
       const corrected = new Map(data.corrected.map((c) => [c.id, c]));
       const corrections = rows.filter((r) => corrected.has(r.id)).map((r) =>
@@ -1083,6 +1096,7 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
           <tbody>
             {rows.filter((r) => !deleted.has(r.id)).map((log) => {
               const draftVal = drafts[log.id];
+              const isInvalid = editMode && !isNonnegativeInteger(draftVal);
               const diff = editMode ? (Number(draftVal) - log.previous_quantity) : log.difference;
               return (
                 <tr key={log.id}
@@ -1096,8 +1110,8 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
                       <input type="number" min="0" value={draftVal} onChange={(e) => setDrafts((p) => ({ ...p, [log.id]: e.target.value }))} style={batchInputStyle} />
                     ) : log.counted_quantity}
                   </td>
-                  <td style={{ ...tdStyle, color: diff > 0 ? C.success : diff < 0 ? C.error : C.textMuted, fontWeight: 600 }}>
-                    {diff > 0 ? `+${diff}` : diff}
+                  <td style={{ ...tdStyle, color: isInvalid || diff < 0 ? C.error : diff > 0 ? C.success : C.textMuted, fontWeight: 600 }}>
+                    {isInvalid ? "需重填" : diff > 0 ? `+${diff}` : diff}
                   </td>
                   <td style={{ ...tdStyle, color: C.textMuted }}>{log.counted_by || "-"}</td>
                   {editMode && <td style={tdStyle}><button style={btnRowDanger} onClick={() => setDeleted((p) => new Set([...p, log.id]))}>刪除</button></td>}

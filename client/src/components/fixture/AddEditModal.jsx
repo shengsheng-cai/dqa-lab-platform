@@ -35,11 +35,12 @@ export default function AddEditModal({ fixture, onClose, onSuccess }) {
       setError("介面和型態為必填");
       return;
     }
-    if (
-      !isNonnegativeInteger(form.total_quantity) ||
-      !isNonnegativeInteger(form.shortage)
-    ) {
-      setError("現有數量與缺貨數必須是 0 以上的整數");
+    const invalidFields = [
+      ["現有數量", form.total_quantity],
+      ["缺貨數", form.shortage],
+    ].filter(([, value]) => !isNonnegativeInteger(value)).map(([name]) => name);
+    if (invalidFields.length > 0) {
+      setError(`${invalidFields.join("與")}必須是 0 以上的整數`);
       return;
     }
     setLoading(true);
@@ -48,8 +49,8 @@ export default function AddEditModal({ fixture, onClose, onSuccess }) {
       const body = {
         ...form,
         priority: form.priority === "" ? null : Number(form.priority),
-        total_quantity: Number(form.total_quantity) || 0,
-        shortage: Number(form.shortage) || 0,
+        total_quantity: Number(form.total_quantity),
+        shortage: Number(form.shortage),
         usage_frequency: form.usage_frequency === "" ? null : Number(form.usage_frequency),
         unit_price: form.unit_price === "" ? null : Number(form.unit_price),
         size: form.size || null,
@@ -112,7 +113,7 @@ export default function AddEditModal({ fixture, onClose, onSuccess }) {
         <input value={form.form_factor} onChange={(e) => set("form_factor", e.target.value)} style={inputStyle} placeholder="e.g. 轉接頭" />
       </div>
       <div style={{ gridColumn: "1 / -1" }}>
-        {label("現有數量")}
+        {label("現有數量 *")}
         <input type="number" min={0} value={form.total_quantity} onChange={(e) => set("total_quantity", e.target.value)} style={{ ...inputStyle, width: "calc(50% - 5px)", boxSizing: "border-box" }} />
       </div>
     </div>
@@ -134,7 +135,7 @@ export default function AddEditModal({ fixture, onClose, onSuccess }) {
             <input value={form.size} onChange={(e) => set("size", e.target.value)} style={inputStyle} />
           </div>
           <div>
-            {label("缺貨數")}
+            {label("缺貨數 *")}
             <input type="number" min={0} value={form.shortage} onChange={(e) => set("shortage", e.target.value)} style={inputStyle} />
           </div>
           <div>

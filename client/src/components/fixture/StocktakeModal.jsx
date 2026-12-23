@@ -3,7 +3,8 @@ import api from "../../api";
 import { useToast } from "../useToast";
 import ModalShell from "./ModalShell";
 import { isStocktakeCountable } from "../../utils/fixtureStatus";
-import { stocktakeFailureHint } from "../../utils/stocktakeCorrection";
+import { invalidCountMessage, stocktakeFailureHint } from "../../utils/stocktakeCorrection";
+import { isNonnegativeInteger } from "../../utils/validation";
 
 export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed }) {
   const { showToast } = useToast();
@@ -15,14 +16,22 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
   const active = fixtures.filter(isStocktakeCountable);
   const excluded = fixtures.filter((f) => !isStocktakeCountable(f));
 
+  // 沒動過的那格就是系統庫存；清空過的是空字串，不能當成沒動過
+  const countOf = (f) => actuals[f.id] ?? f.total_quantity;
+
   const handleSubmit = async () => {
+    const invalid = active.filter((f) => !isNonnegativeInteger(countOf(f)));
+    if (invalid.length > 0) {
+      showToast(invalidCountMessage(invalid.map((f) => `${f.interface_type} ${f.form_factor}`)), "error", 8000);
+      return;
+    }
     setLoading(true);
     try {
       // 整批一起送：有一種不行就全部不存，修正後再按一次才不會重複
       const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
         counts: active.map((f) => ({
           fixture_id: f.id,
-          actual_quantity: parseInt(actuals[f.id] !== undefined ? actuals[f.id] : f.total_quantity),
+          actual_quantity: Number(countOf(f)),
         })),
       });
       const diffs = data.created.filter((log) => log.difference !== 0).length;
@@ -107,10 +116,10 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
 
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       {active.map((f) => {
-        const actual = actuals[f.id];
-        const actualNum = actual !== undefined ? parseInt(actual) : f.total_quantity;
-        const isDiff = actual !== undefined && actualNum !== f.total_quantity;
-        const diff = actualNum - f.total_quantity;
+        const actual = countOf(f);
+        const isInvalid = !isNonnegativeInteger(actual);
+        const diff = isInvalid ? null : Number(actual) - f.total_quantity;
+        const needsAttention = isInvalid || diff !== 0;
         return (
           <div
             key={f.id}
@@ -120,9 +129,9 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
               gap: "4px 8px",
               alignItems: "center",
               padding: "8px 10px",
-              background: isDiff ? "#3d1f1a" : "#0d1117",
+              background: needsAttention ? "#3d1f1a" : "#0d1117",
               borderRadius: 6,
-              border: `1px solid ${isDiff ? "#da3633" : "#30363d"}`,
+              border: `1px solid ${needsAttention ? "#da3633" : "#30363d"}`,
             }}
           >
             <div style={{ fontSize: 12, color: "#cdd9e5" }}>
@@ -134,22 +143,22 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
             <input
               type="number"
               min="0"
-              value={actual !== undefined ? actual : f.total_quantity}
+              value={actual}
               onChange={(e) => setActuals((p) => ({ ...p, [f.id]: e.target.value }))}
               style={{
                 width: "100%",
                 padding: "5px 8px",
                 borderRadius: 4,
-                border: `1px solid ${isDiff ? "#f85149" : "#30363d"}`,
+                border: `1px solid ${needsAttention ? "#f85149" : "#30363d"}`,
                 background: "#0d1117",
-                color: isDiff ? "#f85149" : "#cdd9e5",
+                color: needsAttention ? "#f85149" : "#cdd9e5",
                 fontSize: 13,
                 textAlign: "center",
                 boxSizing: "border-box",
               }}
             />
-            <div style={{ fontSize: 12, fontWeight: 600, textAlign: "center", color: isDiff ? (diff > 0 ? "#3fb950" : "#f85149") : "#444d56" }}>
-              {isDiff ? (diff > 0 ? `▲ +${diff}` : `▼ ${diff}`) : "—"}
+            <div style={{ fontSize: 12, fontWeight: 600, textAlign: "center", color: needsAttention ? (diff > 0 ? "#3fb950" : "#f85149") : "#444d56" }}>
+              {isInvalid ? "需重填" : diff > 0 ? `▲ +${diff}` : diff < 0 ? `▼ ${diff}` : "—"}
             </div>
           </div>
         );

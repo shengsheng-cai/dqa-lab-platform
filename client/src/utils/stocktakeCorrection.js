@@ -12,6 +12,15 @@ export function describeStocktakeCorrection(label, result) {
 }
 
 /**
+ * 盤點數量沒填好時，說出是哪幾種治具。月盤點與批次編輯共用。
+ *
+ * @param {string[]} labels 沒填好的治具名稱
+ */
+export function invalidCountMessage(labels) {
+  return `盤點數量必須是 0 以上的整數：${labels.join("、")}`;
+}
+
+/**
  * 盤點整批存檔失敗時，講清楚現在算存了還是沒存。
  * 伺服器有回錯誤就是整批退回；沒收到回應時可能已經存好、只是回應沒傳回來，
  * 這時說「沒有生效」會讓人再送一次而重複。畫面上的盤點紀錄也還是舊的，所以要請人重新整理再看。
