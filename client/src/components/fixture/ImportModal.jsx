@@ -48,6 +48,8 @@ export default function ImportModal({ onClose, onSuccess }) {
         },
       });
       setResult(res.data);
+      // 匯入一成功就更新清單，不綁在關閉按鈕上：視窗還能用 Esc 或點背景關掉
+      onSuccess();
       const { imported, updated, skipped } = res.data;
       showToast(`匯入完成：新增 ${imported}、更新 ${updated}、跳過 ${skipped}`, "success");
     } catch (e) {
@@ -70,14 +72,7 @@ export default function ImportModal({ onClose, onSuccess }) {
           {error && <div style={{ color: "#f85149", fontSize: 12 }}>{error}</div>}
           <div style={{ display: "flex", gap: 8 }}>
             <button
-              onClick={
-                result
-                  ? () => {
-                      onSuccess();
-                      onClose();
-                    }
-                  : onClose
-              }
+              onClick={onClose}
               style={{
                 flex: 1,
                 padding: "8px",
@@ -89,7 +84,7 @@ export default function ImportModal({ onClose, onSuccess }) {
                 fontSize: 13,
               }}
             >
-              {result ? "關閉並重新整理" : "取消"}
+              {result ? "關閉" : "取消"}
             </button>
             {!result && (
               <button
