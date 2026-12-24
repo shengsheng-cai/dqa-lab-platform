@@ -239,3 +239,16 @@ row is the sharper one: forging an address *inside* the trusted network is the
 case that would succeed if the proxy passed a caller's header through untouched
 rather than appending to it. It did not, which is what makes the forged-header
 row in the evidence table hold in practice rather than only in principle.
+
+**Follow-up, 2026-12-24.** The blast radius described above no longer exists. A
+block now stops logins only, so people already logged in from the same address
+keep working. Administrator and guest logins are counted and blocked separately,
+and a count is cleared only by a successful login of the same kind; before this,
+any authenticated request from the same address cleared it. Requests without
+credentials are still refused with `401` but no longer count toward any lockout,
+so the scanner traffic shown under Evidence cannot block a login. The check in
+`auth_middleware` that ran ahead of both credential branches is gone, and the
+test cited under Verification that expected a guest holding a valid token to be
+shut out now asserts the opposite. The deployment setting this report fixed
+is unchanged and still required: without it, one source could still stop everyone
+from logging in.

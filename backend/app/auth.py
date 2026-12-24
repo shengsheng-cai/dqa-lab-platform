@@ -23,6 +23,7 @@ logger = logging.getLogger("auth")
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "")
 
 _fail_tracker: dict = {}
+_fail_tracker_lock = threading.Lock()
 _FAIL_TRACKER_MAXSIZE = 1000
 _guest_hint_lock = threading.Lock()
 _ws_ticket_lock = threading.Lock()
@@ -112,9 +113,11 @@ def revoke_token(token: str):
 
 
 # ---------- Rate limiting ----------
-def _get_tracker(ip: str) -> dict:
+# 管理員登入與訪客登入各算各的次數、各鎖各的，所以傳進來的 key 是「種類:IP」。
+# 共用一份的話，一鍵訪客誰都能按，每猜幾次管理員密碼按一次就永遠鎖不住。
+def _get_tracker(key: str) -> dict:
     now = time.time()
-    tracker = _fail_tracker.get(ip)
+    tracker = _fail_tracker.get(key)
     if tracker is not None:
         tracker["last_seen"] = now
         return tracker
@@ -127,8 +130,8 @@ def _get_tracker(ip: str) -> dict:
             if v.get("blocked_until", 0.0) <= now
         ]
         non_blocked.sort(key=lambda item: item[1])
-        for key, _ in non_blocked:
-            _fail_tracker.pop(key, None)
+        for old_key, _ in non_blocked:
+            _fail_tracker.pop(old_key, None)
             if len(_fail_tracker) < _FAIL_TRACKER_MAXSIZE:
                 break
 
@@ -140,10 +143,10 @@ def _get_tracker(ip: str) -> dict:
         )
         evicted_key = blocked[0][0]
         _fail_tracker.pop(evicted_key, None)
-        logger.warning("rate limit tracker 已滿；淘汰封鎖中 IP %s 以追蹤新來源", evicted_key)
+        logger.warning("rate limit tracker 已滿；淘汰封鎖中的 %s 以追蹤新來源", evicted_key)
 
-    _fail_tracker[ip] = {"count": 0, "blocked_until": 0.0, "last_seen": now}
-    return _fail_tracker[ip]
+    _fail_tracker[key] = {"count": 0, "blocked_until": 0.0, "last_seen": now}
+    return _fail_tracker[key]
 
 
 # ---------- Pydantic Schemas ----------
@@ -179,38 +182,54 @@ class WebSocketTicketResponse(BaseModel):
 
 @router.post("/api/auth/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request):
-    ip = request.client.host
-    tracker = _get_tracker(ip)
-    now = time.time()
+    # 先記一次、再去比對密碼，登入成功才清掉。比對要花時間，等比對完才記的話，
+    # 同一瞬間送出的一大批請求都會看到「還沒滿 5 次」而一起放行。
+    with _fail_tracker_lock:
+        tracker = _get_tracker(f"login:{request.client.host}")
+        now = time.time()
 
-    if tracker["blocked_until"] > now:
-        remaining = int(tracker["blocked_until"] - now)
-        return JSONResponse(
-            status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
-        )
+        if tracker["blocked_until"] > now:
+            remaining = int(tracker["blocked_until"] - now)
+            return JSONResponse(
+                status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
+            )
 
-    with SessionLocal() as db:
-        user = (
-            db.query(User)
-            .filter(User.username == body.username, User.is_active)
-            .first()
-        )
+        tracker["count"] += 1
+        is_last_attempt = tracker["count"] >= MAX_ATTEMPTS
+        if is_last_attempt:
+            tracker["blocked_until"] = now + BLOCK_SECONDS
+            tracker["count"] = 0
 
-        if not user or not verify_password(body.password, user.hashed_password):
-            tracker["count"] += 1
-            if tracker["count"] >= MAX_ATTEMPTS:
-                tracker["blocked_until"] = now + BLOCK_SECONDS
-                tracker["count"] = 0
-                return JSONResponse(
-                    status_code=429, content={"detail": "錯誤次數過多，封鎖 10 分鐘"}
-                )
-            return JSONResponse(status_code=401, content={"detail": "帳號或密碼錯誤"})
+    try:
+        with SessionLocal() as db:
+            user = (
+                db.query(User)
+                .filter(User.username == body.username, User.is_active)
+                .first()
+            )
 
-        tracker["count"] = 0
-        token = create_token(user, db)
-        return LoginResponse(
-            token=token, role=user.role, display_name=user.display_name, user_id=user.id
-        )
+            if not user or not verify_password(body.password, user.hashed_password):
+                if is_last_attempt:
+                    return JSONResponse(
+                        status_code=429, content={"detail": "錯誤次數過多，封鎖 10 分鐘"}
+                    )
+                return JSONResponse(status_code=401, content={"detail": "帳號或密碼錯誤"})
+
+            token = create_token(user, db)
+            tracker["count"] = 0
+            tracker["blocked_until"] = 0.0
+            return LoginResponse(
+                token=token, role=user.role, display_name=user.display_name, user_id=user.id
+            )
+    except Exception:
+        # 後端自己出錯不算打錯密碼，把剛才先記的那一次退回去
+        with _fail_tracker_lock:
+            if is_last_attempt:
+                tracker["blocked_until"] = 0.0
+                tracker["count"] = MAX_ATTEMPTS - 1
+            else:
+                tracker["count"] = max(tracker["count"] - 1, 0)
+        raise
 
 
 @router.post("/api/auth/logout")
@@ -657,8 +676,9 @@ class DemoLoginResponse(BaseModel):
 
 @router.post("/api/auth/demo-login", response_model=DemoLoginResponse)
 def demo_login(body: DemoLoginRequest, request: Request):
-    ip = request.client.host
-    tracker = _get_tracker(ip)
+    # 這裡驗完才記次數，跟管理員登入不同：猜中也只有訪客身分，一鍵體驗本來就進得來
+    with _fail_tracker_lock:
+        tracker = _get_tracker(f"demo-login:{request.client.host}")
     now = time.time()
 
     if tracker["blocked_until"] > now:
@@ -698,21 +718,11 @@ async def auth_middleware(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
 
-    ip = request.client.host
-    tracker = _get_tracker(ip)
-    now = time.time()
-
-    if tracker["blocked_until"] > now:
-        remaining = int(tracker["blocked_until"] - now)
-        return JSONResponse(
-            status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
-        )
-
     # 檢查雙 token 攻擊（同時送 X-User-Token + X-Demo-Password 是衝突的）
     user_token = request.headers.get("X-User-Token", "")
     demo_token = request.headers.get("X-Demo-Password", "")
     if user_token and demo_token:
-        logger.warning(f"[SECURITY] 雙 token 衝突（IP: {ip}）：同時送 X-User-Token + X-Demo-Password")
+        logger.warning(f"[SECURITY] 雙 token 衝突（IP: {request.client.host}）：同時送 X-User-Token + X-Demo-Password")
         return JSONResponse(
             status_code=400, content={"detail": "不能同時使用帳號 Token 與訪客 Token"}
         )
@@ -724,7 +734,6 @@ async def auth_middleware(request: Request, call_next):
             request.state.user_role = info["role"]
             request.state.user_id = info["user_id"]
             request.state.username = info["username"]
-            tracker["count"] = 0
             return await call_next(request)
         return JSONResponse(
             status_code=401, content={"detail": "Token 無效或已過期，請重新登入"}
@@ -741,19 +750,8 @@ async def auth_middleware(request: Request, call_next):
             request.state.user_role = "guest"
             request.state.user_id = None
             request.state.username = None
-            tracker["count"] = 0
             return await call_next(request)
-        # Token 格式存在但已失效（過期/停用/刪除）→ 直接 401，不計入失敗次數
-        # 避免合法的已過期 session 持續輪詢時封鎖 IP
+        # 通行證是假的，或 Token 已失效（過期/停用/刪除）
         return JSONResponse(status_code=401, content={"detail": "Token 已失效，請重新登入"})
-
-    # 完全未提供任何憑證 → 計入失敗次數（防暴力掃描）
-    tracker["count"] += 1
-    if tracker["count"] >= MAX_ATTEMPTS:
-        tracker["blocked_until"] = now + BLOCK_SECONDS
-        tracker["count"] = 0
-        return JSONResponse(
-            status_code=429, content={"detail": "錯誤次數過多，封鎖 10 分鐘"}
-        )
 
     return JSONResponse(status_code=401, content={"detail": "未提供認證"})
