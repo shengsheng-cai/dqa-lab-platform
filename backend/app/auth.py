@@ -369,10 +369,15 @@ def update_user(user_id: int, body: UserUpdateBody, request: Request, _: None = 
             if not body.role.strip():
                 raise HTTPException(status_code=400, detail="角色不能為空")
             if body.role != user.role:
+                # 停用自己、改自己的角色都會立刻失去管理權限，沒有別的管理者就救不回來
+                if user_id == u.user_id:
+                    raise HTTPException(status_code=400, detail="無法變更自己的角色")
                 changes.append(f"角色 {user.role}→{body.role}")
             user.role = body.role
         # 使用 __fields_set__ 檢測是否被顯式傳入（包括 null）
         if body.is_active is not None:
+            if not body.is_active and user_id == u.user_id:
+                raise HTTPException(status_code=400, detail="無法停用自己的帳號")
             user.is_active = body.is_active
             changes.append(f"啟用→{body.is_active}")
         log_audit(db, str(u.user_id or "unknown"), u.role, "UPDATE", "user", user_id,
@@ -384,12 +389,9 @@ def update_user(user_id: int, body: UserUpdateBody, request: Request, _: None = 
 @router.delete("/api/auth/users/{user_id}")
 def delete_user(user_id: int, request: Request, _: None = Depends(require_admin)):
     u = current_user(request)
-    # 取得當前登入者 ID，不允許刪除自己
-    current_token = request.headers.get("X-User-Token", "")
+    if user_id == u.user_id:
+        raise HTTPException(status_code=400, detail="無法刪除自己的帳號")
     with SessionLocal() as db:
-        current = db.query(User).filter(User.current_token == current_token).first()
-        if current and current.id == user_id:
-            raise HTTPException(status_code=400, detail="無法刪除自己的帳號")
         user = db.query(User).filter(User.id == user_id).first()
         if not user:
             raise HTTPException(status_code=404, detail="使用者不存在")

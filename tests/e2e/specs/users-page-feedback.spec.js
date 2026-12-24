@@ -152,7 +152,7 @@ test("人員啟用切換的成功與失敗都要說出是誰", async ({ page }) 
   await page.getByRole("button", { name: "人員管理" }).click();
   const userTable = userTableOf(page);
 
-  // 不拿 admin 自己做實驗：停用唯一的管理者等於把自己鎖在外面
+  // 不拿 admin 自己做實驗：停用自己會被擋下（見下一條）
   await test.step("先建一位測試人員", async () => {
     await page.getByRole("button", { name: "+ 新增" }).click();
     await page.getByPlaceholder("例：王小明").fill("回饋測試員");
@@ -180,6 +180,35 @@ test("人員啟用切換的成功與失敗都要說出是誰", async ({ page }) 
     await expect(page.getByText("「回饋測試員」啟用失敗")).toBeVisible();
     // 失敗了就該維持原狀，不能讓畫面顯示成已經啟用
     await expect(row.getByRole("button", { name: "啟用", exact: true })).toBeVisible();
+  });
+});
+
+// 自己那一列也有「停用」，按一下就生效；角色又是自由打字。以前這兩個都會讓唯一的管理者
+// 立刻失去權限，畫面上救不回來。
+test("管理者停用自己或改自己的角色會被擋下，並說出原因", async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.getByRole("button", { name: "人員管理" }).click();
+  const myRow = userTableOf(page).getByRole("row").filter({ hasText: "Admin" });
+
+  await test.step("停用自己", async () => {
+    await myRow.getByRole("button", { name: "停用", exact: true }).click();
+    await expect(page.getByText("無法停用自己的帳號")).toBeVisible();
+    await expect(myRow.getByRole("button", { name: "停用", exact: true })).toBeVisible();
+  });
+
+  await test.step("改自己的角色", async () => {
+    await myRow.getByRole("button", { name: "編輯", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "編輯人員" });
+    await dialog.getByPlaceholder("例：管理者、工程師、保管人").fill("管理者");
+    await dialog.getByRole("button", { name: "儲存", exact: true }).click();
+    // 視窗留著，原因寫在視窗裡
+    await expect(dialog.getByText("無法變更自己的角色")).toBeVisible();
+  });
+
+  await test.step("重新整理後仍是管理者", async () => {
+    await page.reload();
+    await page.getByRole("button", { name: "人員管理" }).click();
+    await expect(myRow.getByRole("button", { name: "停用", exact: true })).toBeVisible();
   });
 });
 
