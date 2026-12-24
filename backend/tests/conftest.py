@@ -166,10 +166,11 @@ def lab(patched_session, monkeypatch):
     async def _no_push(*_a, **_kw):
         return None
 
-    monkeypatch.setattr("app.devices.push_message", _no_push)
+    for module in ("devices", "schedules", "simulator"):
+        monkeypatch.setattr(f"app.{module}.push_message", _no_push)
     with patched_session(
         "app.schedule_service", "app.sop", "app.device_state", "app.utils",
-        "app.schedules", "app.devices",
+        "app.schedules", "app.devices", "app.simulator",
     ) as Session:
         states = DeviceStateManager({
             device_id: {"status": "IDLE", "temperature": 25.0, "humidity": 55.0}

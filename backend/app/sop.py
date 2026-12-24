@@ -6,7 +6,7 @@ import datetime
 import logging
 import os
 import shutil
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Body, Request, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Body, Request, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any, Callable
 from .models import (
@@ -22,11 +22,10 @@ from .schedule_service import (
 )
 from .schedule_api import schedule_start_http_error
 from .utils import (
-    _now_utc, _now_utc_naive, _to_naive_utc, _parse_conditions, running_condition_note,
+    _now_utc, _now_utc_naive, _parse_conditions, running_condition_note,
 )
 from . import device_state
 from .auth import require_admin, current_user
-from .line import push_message
 
 logger = logging.getLogger("sop")
 
@@ -120,31 +119,6 @@ def _create_execution_id_db(
     return execution.id
 
 
-def _find_origin_schedule_id_db(
-    db, device_id: Optional[str], test_started_at: Optional[datetime.datetime],
-) -> Optional[int]:
-    """一次測試會留下兩列：測試開始時建一列，SOP 頁面存紀錄時再建一列。
-    報告兩列都印得到，所以第二列也要知道自己屬於哪個案件。
-
-    做法是用「同一台設備 + 同一個開始時刻」認回開始那列，直接繼承它的 schedule_id。
-    不用「這台設備現在正在跑哪張排程」反推：那是代理指標，舊測試存檔前若同台機器
-    已經開始下一張排程，會接到別人的樣品——印錯樣品比留白更糟。認不回來就回 None，
-    報告據此印「無對應案件」，失敗方向永遠是留白。
-    """
-    if not device_id or test_started_at is None:
-        return None
-    origin = (
-        db.query(SopExecution)
-        .filter(
-            SopExecution.device_id == device_id,
-            SopExecution.test_started_at == test_started_at,
-        )
-        .order_by(SopExecution.id.asc())
-        .first()
-    )
-    return origin.schedule_id if origin else None
-
-
 async def _start_device_sop(
     states: device_state.DeviceStateManager,
     device_id: str,
@@ -157,9 +131,7 @@ async def _start_device_sop(
     schedule_id: int | None = None,
 ) -> device_state.TransitionResult:
     started_at = _now_utc()
-    # 同一個開始時刻，兩種表示：cache 留 aware（API／排程用），DB 欄位存 naive。
-    # 刻意共用同一個瞬間而不各自呼叫 now()——測試結束後存的那列要靠這個時間戳認回
-    # 這一列來繼承案件（見 _find_origin_schedule_id_db），差幾微秒就認不回來了。
+    # 同一個開始時刻，兩種表示：cache 留 aware（API／排程用），DB 欄位存 naive
     execution_started_at = started_at.replace(tzinfo=None)
     active_sop_json = json.dumps(
         {**std_data, "sop_id": sop_id, "name": sop_name},
@@ -341,22 +313,12 @@ async def start_sop(request: Request, payload: Dict[str, Any] = Body(...), _: No
     return {"status": "success", "message": f"{device_id} 已啟動 {sop_name}"}
 
 
-# SOP 執行紀錄路由
+# SOP 執行紀錄路由：只有讀取與補照片。紀錄本身在測試結束時由 device_state 存，沒有新增的入口
 class StepRecordSchema(BaseModel):
     step_id: int
     completed: bool
     parameters: Optional[Dict[str, Any]] = None
     photos: Optional[List[str]] = None
-
-
-class ExecutionCreate(BaseModel):
-    sop_id: str
-    device_id: Optional[str] = None
-    operator: Optional[str] = None
-    test_started_at: Optional[datetime.datetime] = None
-    test_ended_at: Optional[datetime.datetime] = None
-    manual_mode: bool = False
-    steps: List[StepRecordSchema]
 
 
 class ExecutionResponse(BaseModel):
@@ -368,81 +330,6 @@ class ExecutionResponse(BaseModel):
     test_started_at: Optional[datetime.datetime] = None
     test_ended_at: Optional[datetime.datetime] = None
     steps: List[StepRecordSchema]
-
-
-@execution_router.post("/", response_model=ExecutionResponse)
-def create_execution(
-    data: ExecutionCreate, request: Request,
-    background_tasks: BackgroundTasks, _: None = Depends(require_admin),
-):
-    operator_user_id = current_user(request).user_id
-    with SessionLocal() as db:
-        test_started_at = _to_naive_utc(data.test_started_at)
-        execution = SopExecution(
-            sop_id=data.sop_id,
-            device_id=data.device_id,
-            operator=data.operator,
-            operator_user_id=operator_user_id,
-            test_started_at=test_started_at,
-            test_ended_at=_to_naive_utc(data.test_ended_at),
-            schedule_id=_find_origin_schedule_id_db(db, data.device_id, test_started_at),
-        )
-        db.add(execution)
-        db.flush()
-
-        records = []
-        for step in data.steps:
-            record = StepRecord(
-                execution_id=execution.id,
-                step_id=step.step_id,
-                completed=step.completed,
-                parameters=json.dumps(step.parameters, ensure_ascii=False)
-                if step.parameters
-                else None,
-                photos=json.dumps(step.photos, ensure_ascii=False)
-                if step.photos
-                else None,
-            )
-            db.add(record)
-            records.append(record)
-
-        db.commit()
-        db.refresh(execution)
-
-        sop_template = db.query(SopTemplate).filter(SopTemplate.sop_id == data.sop_id).first()
-        sop_display_name = sop_template.name if sop_template else data.sop_id
-        # 有排程時，完成通知由人員在排程頁面確認後從 schedules.py 發；這裡只管無排程的臨時測試
-        # 手動模式（除錯）完全不推播，避免消耗 LINE 200/月額度
-        has_schedule = db.query(Schedule).filter(
-            Schedule.device_id == data.device_id,
-            Schedule.status.in_([ScheduleStatus.CONFIRMED, ScheduleStatus.RUNNING]),
-        ).first() is not None
-        if not has_schedule and not data.manual_mode:
-            background_tasks.add_task(
-                push_message,
-                f"✅ 測試完成\n設備：{data.device_id}\n測試：{sop_display_name}",
-            )
-
-        steps_response = [
-            StepRecordSchema(
-                step_id=r.step_id,
-                completed=r.completed,
-                parameters=json.loads(r.parameters) if r.parameters else None,
-                photos=json.loads(r.photos) if r.photos else None,
-            )
-            for r in records
-        ]
-
-        return ExecutionResponse(
-            id=execution.id,
-            sop_id=execution.sop_id,
-            device_id=execution.device_id,
-            operator=execution.operator,
-            created_at=execution.created_at,
-            test_started_at=execution.test_started_at,
-            test_ended_at=execution.test_ended_at,
-            steps=steps_response,
-        )
 
 
 @execution_router.get("/{execution_id}", response_model=ExecutionResponse)

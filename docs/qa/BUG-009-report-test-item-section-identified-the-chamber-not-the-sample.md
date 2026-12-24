@@ -215,3 +215,8 @@ single assertion is not worth it. The PDF and CSV share the same case-resolution
 helper, so the data itself is pinned by the CSV tests; the PDF path is covered
 by a build smoke test only. This is the same trade-off the project already makes
 for rendered output elsewhere.
+
+**Follow-up, 2026-12-24.** The backend now copies the end-of-test row directly from
+the start row; the browser no longer submits it and nothing is matched by start
+instant. The four tests above that pinned the matching and the timestamp were
+removed with it, and `backend/tests/test_execution_records.py` guards the case link.

@@ -399,7 +399,7 @@ class DeviceState(Base):
     manual_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     skip_push: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
-    # --- 執行紀錄 ID（重啟後可恢復，避免 test_ended_at 寫入失敗）---
+    # --- 執行紀錄 ID（重啟後才知道測試結束時要存哪一筆）---
     active_execution_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     # --- 模擬器狀態（物理模擬引擎專用，未來可獨立為 SimulatorState 表）---

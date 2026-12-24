@@ -12,8 +12,17 @@ IDLE → RUNNING ↔ PAUSED → FINISHING → IDLE
 - FINISHING 完成後自動回到 IDLE
 - 緊急停止（emergency_stop）可從任何非 EMERGENCY 狀態進入 EMERGENCY，觸發 LINE 推播
 - EMERGENCY 需經正常停止進入 FINISHING，降回常溫後才回 IDLE
-- 停止（正常停止、取消／刪除／完成排程、緊急停止）時，執行紀錄的結束時間寫按下的那一刻，跟狀態同一筆交易；
-  要結束哪一筆一律看 `active_execution_id`（`device_state.end_execution`），不得用「這台設備沒結束的那筆」去找
+- **測試結束時，執行紀錄由後端存**（`device_state.end_execution`），跟狀態同一筆交易：啟動列寫上結束時間，
+  再存一筆含步驟的結果，案件與開始時間抄啟動列。自然跑完、正常停止、取消／刪除／完成排程、
+  緊急停止都走這一支，沒做到的步驟照實存成未完成。瀏覽器不送紀錄內容，也沒有新增紀錄的 API，不要加回去：
+  以前由瀏覽器存，幾個人看著就存幾筆、沒人看就沒有，中途停止還會存成全部完成
+- **測試還在跑也能先存結果拿報告**（`POST /api/devices/{id}/save-result`，設備頁的「儲存並下載報告」）：
+  走 `advance(save_result=True)`，內容一樣由後端照自己記的寫，測試照常進行。步驟都做到、開始回常溫時會自己存一次，
+  設備頁不用按就有下載可用。測試真的結束時更新同一筆，不多存
+- **結果的操作人員印啟動測試時填過的人名**：在設備頁啟動的，那次填什麼就是什麼。由排程啟動時沒有地方填，啟動列記的是登入帳號（自動啟動的是「排程系統」），
+  結果改用那個人最近一次填過的名字，自動啟動的看是誰確認那筆排程；沒填過就跟啟動列一樣（`_operator_name`）
+- 停止的結束時間是按下的那一刻，降溫不算在內。啟動列已經有結束時間就代表結束過了，不會再動結果。
+  要結束哪一筆一律看 `active_execution_id`，不得用「這台設備沒結束的那筆」去找
 - RUNNING 的測試自然完成時，simulator 走完 `ramp_to_ambient` 回常溫、再經 `stabilize` 穩定 30 分鐘到 `done`，此時已在常溫，由 `advance(complete=True)` 原子清回 IDLE（期間全程維持 RUNNING、設備仍占用）
 - 所有狀態轉換只走 `DeviceStateManager` 的五個動詞：`start`、`finish`、`pause`、`emergency`、`advance`
 - 排程啟動一律走 `schedule_service.start_schedule`；不得由 route 先改排程狀態再另外啟動設備

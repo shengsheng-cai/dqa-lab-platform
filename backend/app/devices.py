@@ -89,6 +89,8 @@ class DeviceOut(BaseModel):
     completed_steps: int
     completed_step_ids: list[int]
     manual_mode: bool
+    # 測試還在跑就先存了結果時的紀錄編號，畫面靠它顯示下載與補照片
+    saved_execution_id: Optional[int] = None
     total_steps: int
     started_at: Optional[str] = None
     estimated_end_at: Optional[str] = None
@@ -180,6 +182,7 @@ def build_device_list(cache: dict) -> list:
             "completed_steps": len(item.get("completed_step_ids", ())),
             "completed_step_ids": list(item.get("completed_step_ids", ())),
             "manual_mode": item.get("manual_mode", False),
+            "saved_execution_id": item.get("saved_execution_id"),
             "total_steps": item.get("total_steps", 0),
             "started_at": item.get("started_at").isoformat()
             if item.get("started_at")
@@ -450,6 +453,18 @@ async def set_manual_mode(
     _get_device(states, device_id)
     await _advance_running(states, device_id, manual_mode=payload.enabled)
     return {"status": "success", "manual_mode": payload.enabled}
+
+
+@router.post("/api/devices/{device_id}/save-result", include_in_schema=False)
+async def save_result(device_id: str, request: Request, _: None = Depends(require_admin)):
+    """測試還在跑就先存結果，給人拿報告；測試結束時會更新同一筆，不會多一筆。"""
+    states = request.app.state.DEVICE_STATE
+    _get_device(states, device_id)
+    result = await _advance_running(states, device_id, save_result=True)
+    execution_id = result.after.get("saved_execution_id")
+    if execution_id is None:
+        raise HTTPException(status_code=409, detail="找不到這次測試的執行紀錄，無法儲存")
+    return {"status": "success", "execution_id": execution_id}
 
 
 @router.post("/api/stop/{device_id}/pause")

@@ -79,7 +79,7 @@ that the same run would have suppressed had it been saved by the main path.
 - Fallback save: [`SOPPage.jsx`](../../client/src/SOPPage.jsx) (the
   `data.status === IDLE_STATUS` effect).
 - Main save for comparison:
-  [`ExecutionPanel.jsx`](../../client/src/components/sop/ExecutionPanel.jsx)
+  `client/src/components/sop/ExecutionPanel.jsx`
   (`saveExecution`).
 - Measurement window query: [`reports.py`](../../backend/app/reports.py)
   (`_fetch_execution_data` — the `if execution.test_started_at and
@@ -194,4 +194,16 @@ fires when the test is stopped from somewhere other than the open SOP page, for
 example by cancelling its running schedule, and a browser run reproduced that
 directly. Because the fallback marks every step complete, the stopped test is
 saved as fully completed. That is a separate defect from the missing fields fixed
-here, and it is still open.
+here; it was fixed on 2026-12-24, as described below.
+
+**Follow-up, 2026-12-24.** The browser no longer submits execution records. Both
+frontend save paths, `executionPayload.js`, and the `POST /api/sop-executions/`
+endpoint that accepted them are gone. The backend now saves the record in the same
+transaction that ends the test, writes the steps that were actually reached, and
+decides on its own whether manual mode suppresses the push. The save button on the
+device page remains, but it only asks the backend to save early; the record is
+updated when the test ends. `executionPayload.js`,
+`create_execution`, and the two tests cited under Evidence, Resolution, and
+Verification are therefore no longer in the current revision; see the Git history
+for them. The behaviour is now guarded by `backend/tests/test_execution_records.py`
+and `tests/e2e/specs/execution-record.spec.js`.

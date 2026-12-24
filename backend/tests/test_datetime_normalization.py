@@ -5,8 +5,7 @@ DB 的 datetime 欄位沒有時區，存的一律是 UTC。前端目前送的都
 會是牆上時間卻被當成 UTC，差幾小時，而且從頭到尾不會有任何錯誤訊息。
 
 這個檔把整類不變式釘住：每個收外部時間的端點，送 +08:00 進去，存出來都必須是
-換算後的 UTC。執行紀錄那條屬於同一類，測試在
-`test_reports_degradation.py::test_non_utc_timestamps_are_converted_before_saving`。
+換算後的 UTC。
 """
 import datetime
 import json

@@ -18,12 +18,15 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from .auto_steps import newly_done_steps
+from .auto_steps import newly_done_steps, step_ids
 from .constants import AMBIENT_HUMIDITY, AMBIENT_TEMP
-from .models import DeviceState, SessionLocal, SopExecution
+from .models import DeviceState, Schedule, SessionLocal, SopExecution, StepRecord, User
 from .utils import _now_utc, _now_utc_naive, parse_iso_utc, total_pause_seconds
 
 _UNSET = object()
+
+# 排程時間到、由系統自己啟動時，啟動列的操作人員記這個
+SCHEDULE_OPERATOR = "排程系統"
 
 
 class _ExecutionCreationFailed(Exception):
@@ -62,28 +65,102 @@ def _idle_patch() -> dict[str, Any]:
         "manual_mode": False,
         "total_steps": 0,
         "active_execution_id": None,
+        "saved_execution_id": None,
         "skip_push": False,
         "paused_at": None,
         "pause_accum_seconds": 0.0,
     }
 
 
-def end_execution(
-    db: Session,
-    execution_id: int | None,
-    ended_at: datetime.datetime,
-) -> None:
-    """寫下這次測試的結束時間；已經有結束時間的不動，所以重複呼叫也安全。
+def _operator_name(db: Session, started: SopExecution) -> str | None:
+    """結果要印的操作人員：啟動測試時填過的人名。
+
+    在設備頁啟動的，那次填什麼就是什麼。由排程啟動的沒有地方填人名，啟動列記的是登入帳號（自動啟動的是「排程系統」），
+    這時改用那個人在這次測試之前最近一次填過的；自動啟動的看是誰確認那筆排程。沒填過就維持原樣，
+    不拿別人的名字來用。
+    """
+    if started.schedule_id is None:
+        return started.operator
+    user_id = started.operator_user_id
+    if user_id is None:
+        schedule = db.get(Schedule, started.schedule_id)
+        user_id = schedule.confirmed_by if schedule else None
+    user = db.get(User, user_id) if user_id is not None else None
+    if user is None:
+        return started.operator
+    not_typed = ("", user.username, SCHEDULE_OPERATOR)
+    if (started.operator or "") not in not_typed:
+        return started.operator
+    typed = (
+        db.query(SopExecution.operator)
+        .filter(
+            SopExecution.id < started.id,
+            SopExecution.operator_user_id == user_id,
+            SopExecution.operator.notin_(not_typed),
+        )
+        .order_by(SopExecution.id.desc())
+        .first()
+    )
+    return typed.operator if typed else started.operator
+
+
+def _save_result(db: Session, started: SopExecution, item: Mapping[str, Any]) -> int:
+    """存這次測試的結果（含每個步驟有沒有做到），回傳紀錄編號。
+
+    測試還沒結束時可以先存一次拿報告，所以已經有結果就更新同一筆，不另外多一筆；
+    已經補上的照片也留在那一筆上。同一次測試靠設備加開始時間認。
+    """
+    result = (
+        db.query(SopExecution)
+        .filter(
+            SopExecution.device_id == started.device_id,
+            SopExecution.test_started_at == started.test_started_at,
+            SopExecution.id > started.id,
+        )
+        .first()
+    )
+    if result is None:
+        result = SopExecution(
+            sop_id=started.sop_id,
+            device_id=started.device_id,
+            operator=_operator_name(db, started),
+            operator_user_id=started.operator_user_id,
+            schedule_id=started.schedule_id,
+            test_started_at=started.test_started_at,
+        )
+        db.add(result)
+    result.test_ended_at = started.test_ended_at or _now_utc_naive()
+    db.flush()
+    db.query(StepRecord).filter(StepRecord.execution_id == result.id).delete()
+    done = item.get("completed_step_ids") or ()
+    db.add_all(
+        StepRecord(execution_id=result.id, step_id=step_id, completed=step_id in done)
+        for step_id in step_ids(item)
+    )
+    return result.id
+
+
+def _started_execution(db: Session, item: Mapping[str, Any]) -> SopExecution | None:
+    """這次測試的啟動列。
 
     一律用執行紀錄編號找，不用「這台設備沒結束的那筆」：更早的紀錄只要還沒結束，
     就會搶走這次的結束時間，舊報告混進這次的溫度，這次的報告反而沒有數據。
     """
-    if execution_id is None:
+    execution_id = item.get("active_execution_id")
+    return db.get(SopExecution, execution_id) if execution_id is not None else None
+
+
+def end_execution(db: Session, item: Mapping[str, Any]) -> None:
+    """結束這次測試：啟動列寫上結束時間，再存含步驟的結果。
+
+    item 是測試結束那一刻的設備狀態，步驟照它記的寫，沒做到的就是沒完成。
+    啟動列已經有結束時間代表結束過了，直接略過，所以降溫途中再按停止也不會改到結果。
+    """
+    started = _started_execution(db, item)
+    if started is None or started.test_ended_at is not None:
         return
-    db.query(SopExecution).filter(
-        SopExecution.id == execution_id,
-        SopExecution.test_ended_at.is_(None),
-    ).update({"test_ended_at": ended_at}, synchronize_session=False)
+    started.test_ended_at = _now_utc_naive()
+    _save_result(db, started, item)
 
 
 def _save(
@@ -376,6 +453,7 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "sim_phase": "ramp_to_ambient",
                 "sim_cycle": 0,
                 "skip_push": not notify or bool(before.get("manual_mode")),
+                "saved_execution_id": None,
             }
             if not cancelled:
                 after["completed_step_ids"] = ()
@@ -385,13 +463,10 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             after["paused_at"] = None
 
             # 測試在按下停止時就結束了，降溫不算在報告區間裡
-            ended_at = _now_utc_naive()
             await self._persist(
                 device_id,
                 after,
-                before_commit=lambda db, state: end_execution(
-                    db, state.active_execution_id, ended_at
-                ),
+                before_commit=lambda db, _state: end_execution(db, before),
             )
             self._publish(device_id, after)
             return self._result(True, "finishing", before, after)
@@ -457,12 +532,11 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 "sim_cycle": 0,
                 "paused_at": None,
                 "pause_accum_seconds": 0.0,
+                "saved_execution_id": None,
             }
 
-            ended_at = _now_utc_naive()
-
-            def include_record(db: Session, state: DeviceState) -> None:
-                end_execution(db, state.active_execution_id, ended_at)
+            def include_record(db: Session, _state: DeviceState) -> None:
+                end_execution(db, before)
                 if record is not None:
                     record(db, _snapshot(before))
 
@@ -494,12 +568,19 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         expected_sim_phase: str | None | object = _UNSET,
         complete: bool = False,
         checkpoint: bool = False,
+        save_result: bool = False,
     ) -> TransitionResult:
         """套用一次 simulator/driver 進展；complete=True 時原子清回 IDLE。
+
+        自然跑完的那次，執行紀錄跟回待機在同一筆交易裡存：存不進去設備就還在執行中，
+        下一輪會再試，不會出現「已經回待機、紀錄卻沒有」。
 
         步驟只收「勾哪幾步、取消哪幾步」，不收整份清單：模擬器與幾個瀏覽器會同時寫，
         收整份的話，晚到的那份會蓋掉別人剛勾的。自動步驟在這裡照相位變化補上；
         jumped=True 代表相位是人跳過去的，被跳過的步驟不算做到。
+
+        save_result=True 是測試還在跑就先存結果，給人拿報告；步驟都做到、開始回常溫時會自己存一次。
+        測試照常進行，編號放在 saved_execution_id，畫面看到它就顯示下載。重啟後不留，再存一次也是同一筆。
         """
         lock = self._lock_for(device_id)
         if lock is None:
@@ -537,6 +618,14 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             ) - set(uncheck_steps)
             if changed != done:
                 after["completed_step_ids"] = tuple(sorted(changed))
+            # 溫度曲線走完、步驟也都做到了：先存一次，設備頁不用等穩定 30 分鐘就能下載報告
+            if (
+                after.get("sim_phase") == "ramp_to_ambient"
+                and before.get("sim_phase") != "ramp_to_ambient"
+                and changed
+                and changed.issuperset(step_ids(after))
+            ):
+                save_result = True
 
             reason = "completed" if complete else "advanced"
             if complete:
@@ -575,9 +664,22 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                         before,
                         before,
                     )
+                # 手動停止的在按下停止時就存過了，這裡會自己略過
+                finished = dict(after)
                 after.update(_idle_patch())
+                await self._persist(
+                    device_id,
+                    after,
+                    before_commit=lambda db, _state: end_execution(db, finished),
+                )
+            elif save_result:
+                def include_result(db: Session, _state: DeviceState) -> None:
+                    started = _started_execution(db, after)
+                    if started is not None:
+                        after["saved_execution_id"] = _save_result(db, started, after)
 
-            if checkpoint or complete:
+                await self._persist(device_id, after, before_commit=include_result)
+            elif checkpoint:
                 await self._persist(device_id, after)
             if after == before:
                 return self._result(False, "no_changes", before, before)
@@ -586,4 +688,4 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             return self._result(True, reason, before, after)
 
 
-__all__ = ["DeviceStateManager", "TransitionResult", "end_execution"]
+__all__ = ["DeviceStateManager", "TransitionResult"]

@@ -72,7 +72,7 @@
 - 備援存檔：[`SOPPage.jsx`](../../client/src/SOPPage.jsx)
   （`data.status === IDLE_STATUS` 的 effect）。
 - 對照用的主路徑存檔：
-  [`ExecutionPanel.jsx`](../../client/src/components/sop/ExecutionPanel.jsx)
+  `client/src/components/sop/ExecutionPanel.jsx`
   （`saveExecution`）。
 - 量測區間的查詢：[`reports.py`](../../backend/app/reports.py)
   （`_fetch_execution_data` 裡的 `if execution.test_started_at and
@@ -166,4 +166,11 @@ cd client && npm test -- executionPayload
 **2026-12-23 更正。** 本報告原本寫「備援只在推送中斷時才觸發，瀏覽器測試無法穩定製造」，
 這是錯的。測試從 SOP 頁以外的地方被停掉時也會觸發，例如取消進行中的排程，而且用瀏覽器
 就能直接重現。備援會把每個步驟都標成完成，所以中途停止的測試會被存成全部完成。這跟本報告
-修掉的漏送欄位是兩個不同的缺陷，目前還沒修正。
+修掉的漏送欄位是兩個不同的缺陷，已於 2026-12-24 修正，見下段。
+
+**2026-12-24 後續。** 瀏覽器不再送出執行紀錄。兩條前端存檔路徑、`executionPayload.js` 與接收
+它們的 `POST /api/sop-executions/` 都已移除，改由後端在測試結束的同一筆交易裡存，步驟照實際
+做到的寫，手動模式也由後端自己判斷。設備頁的儲存按鈕還在，但只是請後端先存，測試結束時會更新
+同一筆。上面「證據」「解法」「驗證」提到的 `executionPayload.js`、`create_execution`
+與那兩支測試因此都不在現行版本裡，要看原貌請查 Git 歷史；現在守著這件事的是
+`backend/tests/test_execution_records.py` 與 `tests/e2e/specs/execution-record.spec.js`。

@@ -6,6 +6,7 @@ import { formatLocal } from "../../utils/timezone";
 
 const MonitorSide = ({
   data,
+  sop,
   ds,
   doneCnt,
 }) => {
@@ -37,9 +38,9 @@ const MonitorSide = ({
       </div>
 
       {/* Execution info panel */}
-      {isActive && ds.activeSop && (
+      {isActive && sop && (
         <ExecutionInfoPanel
-          sop={ds.activeSop}
+          sop={sop}
           startedAt={data.started_at}
           estimatedEndAt={data.estimated_end_at}
           simCycle={data.sim_cycle}
@@ -58,18 +59,18 @@ const MonitorSide = ({
           }}
         >
           <label style={{ fontSize: 11, color: "#8b949e" }}>
-            {ds.activeSop?.humidity_control ? "溫濕度趨勢" : "溫度趨勢"}
+            {sop?.humidity_control ? "溫濕度趨勢" : "溫度趨勢"}
           </label>
           <div style={{ display: "flex", gap: 10, fontSize: 10 }}>
             <span style={{ color: "#8b949e" }}>── SP 設定值</span>
             <span style={{ color: "#ff7b72" }}>── PV 實測溫</span>
-            {ds.activeSop?.humidity_control && (
+            {sop?.humidity_control && (
               <span style={{ color: "#a5d6ff" }}>── PV 實測濕</span>
             )}
           </div>
         </div>
         <TempChart
-          sop={ds.activeSop}
+          sop={sop}
           pvData={ds.chartHistory}
           startedAt={ds.chartStartedAt}
         />

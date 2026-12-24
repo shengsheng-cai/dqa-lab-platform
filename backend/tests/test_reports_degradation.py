@@ -3,8 +3,6 @@
 
 - 找不到執行紀錄 → 乾淨 404（PDF 與 CSV 共用 _fetch_execution_data），非 500 崩潰。
 - PDF 產生走真實 reportlab（行內函式庫，不 mock），輸出必須是合法 PDF。
-- 前端存執行紀錄時送的是帶時區的 ISO 時間，落地後仍要對得上 naive UTC 的感測資料。
-- 送進來的時間若不是 UTC，要先換算再存，不是把時區直接丟掉。
 - 報告的數據統計要跟自己的不確定度分析取同一段資料（BUG-008）。
 - 報告的受測樣品欄位要識別樣品，不是識別試驗箱；連不到案件時要明講（BUG-009）。
 """
@@ -23,7 +21,6 @@ from app.reports import (
     NOT_FILLED,
     uncertainty_section_titles,
     _build_report_content,
-    _fetch_execution_data,
     _summary_avg,
     _summary_stats,
     download_csv_report,
@@ -35,18 +32,6 @@ from app.reports import (
 def session_patched(patched_session):
     with patched_session("app.reports") as TestSession:
         yield TestSession
-
-
-@pytest.fixture()
-def no_line_push(monkeypatch):
-    """走真實 sop 路由的測試都要擋掉 LINE 推播，否則測試會真的去打外部 API。"""
-    import app.sop as sop_module
-
-    async def _no_push(*_a, **_kw):
-        return None
-
-    monkeypatch.setattr(sop_module, "push_message", _no_push)
-    return sop_module
 
 
 def _drain_streaming_response(resp) -> bytes:
@@ -74,92 +59,6 @@ def test_csv_report_missing_execution_returns_404(session_patched):
     with pytest.raises(HTTPException) as exc:
         download_csv_report(999999)
     assert exc.value.status_code == 404
-
-
-def test_frontend_iso_timestamps_still_match_sensor_data(api_client, no_line_push):
-    """前端送的帶時區 ISO 時間，經真實路由存進去後，報告仍要撈得到感測資料。
-
-    前端存執行紀錄時送的是字串：開始時間來自設備狀態（帶 +00:00）、結束時間是
-    new Date().toISOString()（帶 Z）。兩者經 pydantic 解析成 aware UTC 後直接寫進
-    naive UTC 欄位，而感測資料的時間戳是 naive UTC。這兩者要對得上，報告才有數據。
-    對不上時不會有錯誤訊息，只是量測數據整段消失（步驟表還在，最高／最低／平均溫全空）。
-
-    刻意走 HTTP 而非直接塞 ORM：要涵蓋的正是「ISO 字串 → pydantic → DB」這段，
-    直接塞 ORM 會跳過解析，只驗到 SQLAlchemy 丟棄 tzinfo 的框架行為。
-    """
-    sop_module = no_line_push
-
-    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    started = now - datetime.timedelta(minutes=15)
-
-    with api_client(sop_module, sop_module.execution_router) as (client, Session):
-        with Session() as db:
-            # 感測資料：模擬器實際寫入的樣子（naive UTC）
-            for i in range(10):
-                db.add(DeviceData(
-                    device_id="CH-01", temperature=-40.0 + i, humidity=5.0,
-                    timestamp=now.replace(tzinfo=None) - datetime.timedelta(minutes=10 - i),
-                ))
-            db.commit()
-
-        resp = client.post("/api/sop-executions/", json={
-            "sop_id": "iec60068_ab_-40_16h",
-            "device_id": "CH-01",
-            "operator": "測試員",
-            # 前端兩個欄位的實際字串格式，不要改寫成 naive
-            "test_started_at": started.isoformat(),            # ...+00:00
-            "test_ended_at": now.isoformat().replace("+00:00", "Z"),
-            "steps": [],
-        })
-        assert resp.status_code == 200, resp.text
-        eid = resp.json()["id"]
-
-        with Session() as db:
-            _, _, device_records, _ = _fetch_execution_data(eid, db)
-
-    assert len(device_records) == 10, (
-        f"報告只撈到 {len(device_records)} 筆感測資料，帶時區的時間與 naive 時間戳對不上"
-    )
-
-
-def test_non_utc_timestamps_are_converted_before_saving(api_client, no_line_push):
-    """送進來的時間不是 UTC 時，要換算成 UTC 再存，不是把時區直接丟掉。
-
-    目前前端送的一定是 UTC，丟掉時區剛好等於正確答案，所以這條守的是往後：
-    哪天有人改成送本地時間（+08:00），台北 17:30 會被當成 UTC 17:30 存進去，
-    報告就去撈晚了 8 小時的區間。整段過程沒有任何錯誤訊息，只有數據不對。
-
-    走 HTTP 而非直接塞 ORM，理由同上一條：要涵蓋的是「ISO 字串 → pydantic → DB」。
-    """
-    sop_module = no_line_push
-
-    taipei = datetime.timezone(datetime.timedelta(hours=8))
-    started_local = datetime.datetime(2026, 8, 8, 17, 30, tzinfo=taipei)
-    ended_local = datetime.datetime(2026, 8, 8, 18, 0, tzinfo=taipei)
-
-    with api_client(sop_module, sop_module.execution_router) as (client, Session):
-        resp = client.post("/api/sop-executions/", json={
-            "sop_id": "iec60068_ab_-40_16h",
-            "device_id": "CH-01",
-            "operator": "測試員",
-            "test_started_at": started_local.isoformat(),   # ...+08:00
-            "test_ended_at": ended_local.isoformat(),
-            "steps": [],
-        })
-        assert resp.status_code == 200, resp.text
-        eid = resp.json()["id"]
-
-        with Session() as db:
-            row = db.get(SopExecution, eid)
-            saved_start, saved_end = row.test_started_at, row.test_ended_at
-
-    assert saved_start.tzinfo is None and saved_end.tzinfo is None, "欄位應維持 naive"
-    assert saved_start == datetime.datetime(2026, 8, 8, 9, 30), (
-        f"開始時間存成 {saved_start}，台北 17:30 應換算成 UTC 09:30"
-    )
-    assert saved_end == datetime.datetime(2026, 8, 8, 10, 0), (
-        f"結束時間存成 {saved_end}，台北 18:00 應換算成 UTC 10:00"
-    )
 
 
 def test_summary_stats_matches_uncertainty_mean_not_full_window_average():
@@ -352,145 +251,6 @@ def test_pdf_report_with_case_still_generates_valid_pdf(session_patched):
 
     assert body.startswith(b"%PDF")
     assert len(body) > 1000
-
-
-def _post_execution(client, started_at: datetime.datetime | None) -> int:
-    """模擬 SOP 頁面存執行紀錄（前端送的是帶時區的 ISO 字串）。"""
-    body = {
-        "sop_id": "iec60068_ab_-40_16h", "device_id": "CH-01",
-        "operator": "測試員", "manual_mode": True, "steps": [],
-    }
-    if started_at is not None:
-        body["test_started_at"] = started_at.replace(
-            tzinfo=datetime.timezone.utc
-        ).isoformat()
-    resp = client.post("/api/sop-executions/", json=body)
-    assert resp.status_code == 200, resp.text
-    return resp.json()["id"]
-
-
-def test_saved_execution_inherits_the_case_from_the_row_created_at_test_start(
-    api_client, no_line_push,
-):
-    """SOP 頁面存的那列（使用者實際下載報告的那列）要繼承開始那列的案件。
-
-    瀏覽器不知道排程編號，所以後端用「同一台設備 + 同一個開始時刻」認回測試開始
-    時建的那列，直接沿用它的 schedule_id。沒接上的話，報告的樣品欄位對主要流程
-    仍然是空的。
-    """
-    sop_module = no_line_push
-    started = datetime.datetime(2026, 8, 10, 3, 0, 0, 123456)
-
-    with api_client(sop_module, sop_module.execution_router) as (client, Session):
-        with Session() as db:
-            sched = _make_schedule()
-            db.add(sched)
-            db.flush()
-            # 測試開始時建的那列：帶著正確的案件
-            db.add(SopExecution(
-                sop_id="iec60068_ab_-40_16h", device_id="CH-01",
-                test_started_at=started, schedule_id=sched.id,
-            ))
-            db.commit()
-            sid = sched.id
-
-        eid = _post_execution(client, started)
-
-        with Session() as db:
-            assert db.get(SopExecution, eid).schedule_id == sid
-
-
-def test_saved_execution_does_not_borrow_the_case_of_a_later_schedule(
-    api_client, no_line_push,
-):
-    """舊測試存檔前，同台機器已經開始跑下一張排程時，不能接到那張的樣品。
-
-    這是「問設備現在正在跑哪張排程」那種做法會踩到的坑：報告會印出別人的樣品，
-    比留白更糟。繼承開始那列就沒有這個問題——認不回來就留白。
-    """
-    sop_module = no_line_push
-    started = datetime.datetime(2026, 8, 10, 3, 0, 0, 123456)
-
-    with api_client(sop_module, sop_module.execution_router) as (client, Session):
-        with Session() as db:
-            # 這次測試沒有案件（臨時測試），但同台機器現在正在跑另一張排程
-            db.add(SopExecution(
-                sop_id="iec60068_ab_-40_16h", device_id="CH-01",
-                test_started_at=started, schedule_id=None,
-            ))
-            db.add(_make_schedule(sample_name="別人的樣品"))
-            db.commit()
-
-        eid = _post_execution(client, started)
-
-        with Session() as db:
-            assert db.get(SopExecution, eid).schedule_id is None
-
-
-def test_start_row_timestamp_matches_the_one_the_browser_gets_back(patched_session):
-    """測試開始那列的 test_started_at 要跟設備狀態的 started_at 是同一個瞬間。
-
-    這是案件繼承的要害：瀏覽器拿到的是設備狀態的 started_at，存檔時原樣送回來，
-    後端拿它去認開始那列。兩邊若各自呼叫 now()，會差幾微秒而永遠認不回來——
-    報告的樣品欄位會安靜地全部變成「無對應案件」，不會有任何錯誤訊息。
-    """
-    import app.device_state as device_state_module
-    import app.sop as sop_module
-
-    with patched_session("app.sop", "app.device_state") as Session:
-        states = device_state_module.DeviceStateManager(
-            {"CH-01": {"status": "IDLE", "temperature": 25.0, "humidity": 55.0}}
-        )
-
-        asyncio.run(sop_module._start_device_sop(
-            states, "CH-01", "iec60068_ab_-40_16h", "低溫測試",
-            {"steps": []}, "測試員", 7,
-        ))
-
-        cache_started_at = states["CH-01"]["started_at"]
-        with Session() as db:
-            row_started_at = db.query(SopExecution).one().test_started_at
-
-    assert row_started_at == cache_started_at.replace(tzinfo=None), (
-        "開始那列的時間戳跟設備狀態對不上，存檔時就認不回這列、案件會繼承不到"
-    )
-
-
-def test_device_api_does_not_truncate_the_timestamp_the_browser_sends_back(patched_session):
-    """設備 API 送出的 started_at 不能損失精度，否則案件繼承會整個失效。
-
-    鏈路是：設備狀態 started_at →（這裡序列化成字串）→ 瀏覽器原樣存著 → 存執行紀錄時
-    原樣送回 → 後端拿去認開始那列。這一步若被改成 `.replace(microsecond=0)` 之類的
-    「整理」，認回來的條件就永遠不成立，每份報告的樣品欄位都會安靜地變成「無對應案件」，
-    不會有任何錯誤訊息，也不會有別的測試變紅。
-    """
-    import app.devices as devices_module
-
-    started = datetime.datetime(2026, 8, 10, 3, 0, 0, 123456, tzinfo=datetime.timezone.utc)
-
-    with patched_session("app.devices", "app.schedule_service"):
-        serialized = devices_module.build_device_list(
-            {"CH-01": {"status": "RUNNING", "started_at": started}}
-        )[0]["started_at"]
-
-    assert datetime.datetime.fromisoformat(serialized) == started, (
-        f"序列化後的 started_at 對不回原值（{serialized!r}），案件繼承會失效"
-    )
-
-
-def test_saved_execution_has_no_case_when_no_matching_start_row(api_client, no_line_push):
-    """認不回開始那列（例如沒送開始時間）就留白，不亂認一張排程。"""
-    sop_module = no_line_push
-
-    with api_client(sop_module, sop_module.execution_router) as (client, Session):
-        with Session() as db:
-            db.add(_make_schedule())
-            db.commit()
-
-        eid = _post_execution(client, None)
-
-        with Session() as db:
-            assert db.get(SopExecution, eid).schedule_id is None
 
 
 # ── 雙溫循環的高低溫各要有一組統計 ──────────────────────────────────────────

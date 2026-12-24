@@ -10,7 +10,11 @@ from .models import SessionLocal, DeviceData
 from .standards import get_ramp_rate, get_standard
 from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading
 from . import device_state
-from .schedule_service import advance_running_condition, running_schedule_info
+from .schedule_service import (
+    advance_running_condition,
+    execution_belongs_to_schedule,
+    running_schedule_info,
+)
 from .constants import AMBIENT_TEMP, AMBIENT_HUMIDITY, STABILIZATION_MINUTES
 from .line import push_message
 
@@ -273,12 +277,6 @@ def _sim_handle_emergency(item: dict, current_temp: float, current_humi: float) 
     )
 
 
-def _mark_execution_ended(execution_id: int, now: datetime.datetime) -> None:
-    with SessionLocal() as db:
-        device_state.end_execution(db, execution_id, now)
-        db.commit()
-
-
 def _record_device_data(
     device_id: str,
     item: Mapping[str, object],
@@ -338,7 +336,7 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
     """每秒推進所有設備，並以目前狀態與相位作為 optimistic-write 前提。
 
     記憶體狀態每個 tick 都會更新；感測資料與 device_state 每 10 個 tick 才落盤。
-    完成排程、結束執行紀錄與發送通知等副作用，只能在狀態轉換成功後執行，
+    推進排程與發送通知等副作用，只能在狀態轉換成功後執行（執行紀錄跟狀態同一筆交易），
     避免使用者操作與模擬器同時改狀態時重複結案。
     """
     write_counters: dict = {}
@@ -388,30 +386,30 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
                     if completion is None or not completion.changed:
                         continue
                     execution_id = completion.before.get("active_execution_id")
-                    if execution_id:
-                        for _attempt in range(3):
-                            try:
-                                await asyncio.to_thread(_mark_execution_ended, execution_id, now)
-                                break
-                            except Exception as e:
-                                logger.error(f"[{device_id}] 寫入 test_ended_at 失敗（第{_attempt+1}次）：{e}")
-                                if _attempt == 2:
-                                    logger.error(f"[{device_id}] 寫入 test_ended_at 三次失敗，放棄")
                     logger.info(f"[{device_id}] 測試自然完成，回待機。")
                     try:
-                        progress = await asyncio.to_thread(advance_running_condition, execution_id)
-                        if progress:
-                            asyncio.create_task(push_message(
-                                f"✅ 條件 {progress.new_index}/{progress.total} 完成\n"
-                                f"專案：{progress.project_number} / {progress.sample_name}\n"
-                                f"設備：{device_id}\n請至排程頁面確認下一步"
-                            ))
-                            logger.info(
-                                f"[{device_id}] 排程 {progress.schedule_id} "
-                                f"條件 {progress.new_index}/{progress.total} 完成，等待人員確認"
-                            )
+                        push_text = (
+                            f"✅ 測試完成\n設備：{device_id}\n"
+                            f"測試：{completion.before.get('running_sop_name')}"
+                        )
+                        if await asyncio.to_thread(execution_belongs_to_schedule, execution_id):
+                            # 屬於排程的這裡只講條件完成，「測試完成」等人員在排程頁面確認後才推
+                            push_text = None
+                            progress = await asyncio.to_thread(advance_running_condition, execution_id)
+                            if progress:
+                                push_text = (
+                                    f"✅ 條件 {progress.new_index}/{progress.total} 完成\n"
+                                    f"專案：{progress.project_number} / {progress.sample_name}\n"
+                                    f"設備：{device_id}\n請至排程頁面確認下一步"
+                                )
+                                logger.info(
+                                    f"[{device_id}] 排程 {progress.schedule_id} "
+                                    f"條件 {progress.new_index}/{progress.total} 完成，等待人員確認"
+                                )
+                        if push_text and not completion.before.get("manual_mode"):
+                            asyncio.create_task(push_message(push_text))
                     except Exception as e:
-                        logger.error(f"[{device_id}] 更新排程條件進度失敗：{e}", exc_info=True)
+                        logger.error(f"[{device_id}] 測試完成後的排程進度或通知失敗：{e}", exc_info=True)
                     continue
             elif status == "FINISHING":
                 completed = _sim_handle_finishing(item, current_temp, current_humi, elapsed_seconds)

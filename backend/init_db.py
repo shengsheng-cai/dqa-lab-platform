@@ -245,12 +245,14 @@ with SessionLocal() as db:
         sop_id="iec60068_nb_-40_+85_5cycle",
         device_id="CH-01",
         operator="陳工",
+        schedule_id=sch1.id,
         test_started_at=_dt(hours=2),
     )
     ex2 = SopExecution(
         sop_id="iec60068_nb_-25_+70_3cycle",
         device_id="CH-02",
         operator="林工",
+        schedule_id=sch2.id,
         test_started_at=_dt(hours=4, minutes=26),
     )
     ex3 = SopExecution(

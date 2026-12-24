@@ -65,22 +65,19 @@ LINE 有兩條方向相反的路，不要混用：主動推播用 `push_message`
 
 - 主動 push 時機（四個）：條件完成（等待人員確認）、測試完成、測試中止、緊急停止。
   - 條件完成推播：`simulator.py`（sim_phase → done 時）
-  - 測試完成推播有**兩個**發送點，依測試是否掛排程分流，不會同時發：
-    - 有排程：`schedules.py` `confirm_condition`（人員確認條件完成後）
-    - 無排程的臨時測試：`sop.py` `create_execution`（存執行紀錄時）。目前是看「這台設備有沒有
-      已確認或進行中的排程」，不是看「這次測試屬不屬於排程」，所以設備上有未來的排程時，
-      臨時測試跑完也不會推播。這是已知缺口，不是設計
+  - 測試完成推播有**兩個**發送點，依「這次測試是不是排程開的」分流，不會同時發。看的是執行紀錄
+    自己記的 `schedule_id`（`execution_belongs_to_schedule`），不是這台設備上有沒有排程：
+    - 屬於排程：`schedules.py` `confirm_condition`（人員確認條件完成後）
+    - 臨時測試：`simulator.py`（自然跑完、回到待機時）
   - 測試中止推播：`simulator.py`（FINISHING 降完溫回 IDLE 時）。中止不是完成，這則
     不得寫成「測試完成」，也不得順手把排程標成已完成（理由見 `state-machine.md`）。
     排程層已經自己處理完的路徑（人員確認完成、取消排程）一律用 `finish(notify=False)`
     讓這則不發，避免同一件事發兩次。設備在手動模式時，`finish` 自己就不發，呼叫點不用另外告知。
   - 緊急停止推播：`devices.py`
-- `sop.py` 那個發送點被 `manual_mode` 擋掉：手動模式是除錯用，完全不推播，避免消耗
-  免費額度（200 則／月）。前端建立執行紀錄時**一定要送 `manual_mode`**，漏送會被
-  當成一般測試而推播出去（BUG-007 就是漏送造成的）。前端存執行紀錄的兩條路徑
-  （SOP 面板按儲存、設備回到待機時補存）一律用 `client/src/utils/executionPayload.js`
-  的 `buildExecutionPayload` 組出要送的內容，不要在呼叫點自己組——這個欄位的保證只有
-  那一份，`client/src/__tests__/executionPayload.test.js` 逐欄位釘著它。
+- 手動模式是除錯用，測試跑完或中止都不推播（條件完成、測試完成、測試中止），避免消耗免費額度
+  （200 則／月）。看的是後端記在設備狀態裡的那份，不靠畫面告知（BUG-007 就是畫面漏送造成的），
+  由 `backend/tests/test_execution_records.py` 守著。緊急停止不受影響，一律推播；
+  人員在排程頁面確認後的「測試完成」也照推，那時設備已回待機、手動模式已經關掉。
 - `push_message` 推播給 `LINE_USER_ID`（管理者個人）。
 
 ### Webhook（使用者查詢設備）
@@ -133,12 +130,12 @@ async def my_route(...):
 - **外部送進來的時間**（request body、query 參數）寫進 DB 前一律過 `_to_naive_utc()`
   （`utils.py`），不要直接寫。它把帶時區的換算成 UTC 再去掉時區，已經是 naive 的原樣
   放行。直接寫的話 SQLAlchemy 會無聲丟掉時區：目前前端送的都是 UTC，丟掉剛好等於正確
-  答案，但哪天改送本地時間就會差幾小時，而且完全不會報錯。收外部時間的端點有 SOP
-  執行紀錄、封鎖時段、排程時段、治具借出與延期、設備校驗與維護，整類由
+  答案，但哪天改送本地時間就會差幾小時，而且完全不會報錯。收外部時間的端點有
+  封鎖時段、排程時段、治具借出與延期、設備校驗與維護，整類由
   `backend/tests/test_datetime_normalization.py` 釘住
 - `_to_naive_utc()` 只救得了「有帶時區但不是 UTC」。**不帶時區的本地時間救不了**——
   伺服器無從得知客戶端在哪一時區，所以前端送時間一定要帶 `Z` 或 offset
-- 唯一例外是 device state cache 的 `started_at`：cache 保留 aware UTC 供 API／排程計算，所有狀態動作都經 `DeviceStateManager._persist`，再由模組內的 `_save` 正規化成 naive UTC 後落盤。同 transaction 的 `SopExecution.test_started_at` 由**同一個瞬間**去掉時區得到（`started_at.replace(tzinfo=None)`），不另外呼叫 `_now_utc_naive()`——測試結束後 SOP 頁面存的那列要靠這個時間戳認回開始那列來繼承案件（`sop.py` 的 `_find_origin_schedule_id_db`），各自取 now() 會差幾微秒而認不回來
+- 唯一例外是 device state cache 的 `started_at`：cache 保留 aware UTC 供 API／排程計算，所有狀態動作都經 `DeviceStateManager._persist`，再由模組內的 `_save` 正規化成 naive UTC 後落盤。同 transaction 的 `SopExecution.test_started_at` 由**同一個瞬間**去掉時區得到（`started_at.replace(tzinfo=None)`），不另外呼叫 `_now_utc_naive()`，兩邊講的才是同一個開始時刻
 
 ## PATCH 的欄位語意：null 是「不要動」，不是「清空」
 

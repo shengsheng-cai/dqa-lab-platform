@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
@@ -16,12 +17,7 @@ test.beforeEach(resetBackend);
 
 /** 用登入後的身分直接打 API，扮演「同一時間的另一個人」。 */
 async function otherPerson(page) {
-  const token = await page.evaluate(() => localStorage.getItem("user_token"));
-  const send = async (method, url, data) => {
-    const res = await page.request.fetch(url, { method, data, headers: { "X-User-Token": token } });
-    expect(res.ok(), `${method} ${url} → ${res.status()} ${await res.text()}`).toBe(true);
-    return res.json();
-  };
+  const send = await apiAs(page);
   return {
     addFixture: (name) => send("POST", "/api/fixtures/", {
       interface_type: name, form_factor: "測試", total_quantity: 5,

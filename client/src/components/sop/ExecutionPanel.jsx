@@ -1,18 +1,12 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { downloadOrFail, buildReportFilename } from "../../utils/download";
-import { buildExecutionPayload } from "../../utils/executionPayload";
 import api from "../../api";
 import { useToast } from "../useToast";
 
 const ExecutionPanel = ({
   activeSop,
   selectedDevice,
-  completedSteps,
-  operator,
-  startedAt,
   savedExecutionId,
-  autoSave = false,
-  manualMode = false,
   onSaved,
   onError,
 }) => {
@@ -50,20 +44,9 @@ const ExecutionPanel = ({
     if (saving || downloadingCsv || downloadingPdf) return;
     setSaving(true);
     try {
-      const res = await api.post(
-        "/api/sop-executions/",
-        buildExecutionPayload({
-          sop: activeSop,
-          deviceId: selectedDevice,
-          operator,
-          startedAt,
-          manualMode,
-          completedSteps,
-        }),
-      );
-
-      const execId = res.data.id;
-      onSaved(execId);
+      // 內容由後端照它記的步驟存；測試結束時會更新同一筆，不會多一筆
+      const res = await api.post(`/api/devices/${selectedDevice}/save-result`);
+      onSaved(res.data.execution_id);
       showToast("執行紀錄已儲存", "success");
     } catch (err) {
       const detail = err?.response?.data?.detail || "請確認後端連線";
@@ -73,13 +56,6 @@ const ExecutionPanel = ({
       setSaving(false);
     }
   };
-
-  // 自然完成只自動儲存一次；手動儲存中或已有 execution ID 時不得重複送出。
-  useEffect(() => {
-    if (autoSave && !saving && !savedExecutionId) {
-      saveExecution();
-    }
-  }, [autoSave]); // eslint-disable-line
 
   // 已儲存狀態
   if (savedExecutionId) {

@@ -48,7 +48,7 @@ class ScheduleStartActor:
     actor: str
     role: Optional[str] = None
     action: str = "AUTO_START"
-    operator: str = "排程系統"
+    operator: str = device_state.SCHEDULE_OPERATOR
     operator_user_id: Optional[int] = None
 
 
@@ -196,6 +196,16 @@ def advance_running_condition(execution_id: Optional[int]) -> Optional[Condition
         schedule.current_condition_index = new_index
         db.commit()
         return result
+
+
+def execution_belongs_to_schedule(execution_id: Optional[int]) -> bool:
+    """這次測試是不是排程開的。看執行紀錄自己記的，不看設備上有沒有別的排程。"""
+    if execution_id is None:
+        return False
+    with SessionLocal() as db:
+        return db.query(SopExecution.schedule_id).filter(
+            SopExecution.id == execution_id,
+        ).scalar() is not None
 
 
 def running_schedule_info(execution_id: Optional[int]) -> Optional[RunningScheduleInfo]:

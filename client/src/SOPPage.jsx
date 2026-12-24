@@ -11,18 +11,11 @@ import SafetyChecklist from "./components/sop/SafetyChecklist";
 import "./SOPPage.css";
 import { DEVICE_IDS, ACTIVE_STATUSES, IDLE_STATUS, FINISHING_STATUS, EMERGENCY_STATUS, deviceScheduleNote } from "./constants";
 import ConfirmModal from "./components/ConfirmModal";
-import { buildExecutionPayload } from "./utils/executionPayload";
 import { conditionProgress, isWaitingForConfirm } from "./utils/scheduleProgress";
 import { ListState } from "./components/ListState";
 import { describeLoadError } from "./utils/loadError";
 
 const initDeviceState = () => ({
-  activeSop: null,
-  completedSteps: {},
-  manualMode: false,
-  curveFinished: false,
-  savedExecutionId: null,
-  autoSave: false,
   safetyChecked: [false, false, false, false],
   chartHistory: [],
   chartStartedAt: null,
@@ -35,7 +28,13 @@ const initDeviceState = () => ({
 // 後端送的是已完成的步驟編號，畫面用「編號 → 有沒有完成」來查
 const toStepMap = (ids) => Object.fromEntries((ids || []).map((id) => [id, true]));
 
-const sameSteps = (a, b) => Object.keys(a).join() === Object.keys(b).join();
+function parseSop(json) {
+  try {
+    return json ? JSON.parse(json) : null;
+  } catch {
+    return null;
+  }
+}
 
 function restoreSelectionFromSopId(sopId, standardTree) {
   if (!sopId || !standardTree) return null;
@@ -97,13 +96,6 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
 
   const historyFetchingRef = useRef(null);
   const lastHistoryMinuteRef = useRef(-1);
-  const prevSimPhaseRef = useRef("");
-  const savingExecutionRef = useRef(new Set());
-  // 每台設備最後一次看到的測試開始時間。設備回 IDLE 時 started_at 會被清掉，
-  // 但補存報告仍需要它去撈那段期間的感測資料，所以在測試進行中先留一份。
-  // 不共用 chartStartedAt：那是圖表自己的狀態，緊急停止時 started_at 被清掉、
-  // 狀態又不是 FINISHING，它會先被歸零；這份 ref 在那條路徑上仍然留著。
-  const lastStartedAtRef = useRef({});
 
   const data = allDevices[selectedDevice] || {
     status: "OFFLINE",
@@ -123,18 +115,26 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
   const scheduleNote = deviceScheduleNote(data);
   const effectiveStatus = pauseOptimistic ?? data.status;
   const effectiveIsActive = ACTIVE_STATUSES.includes(effectiveStatus);
-  const doneCnt = Object.values(ds.completedSteps).filter(Boolean).length;
-  const allStepsDone =
-    ds.activeSop &&
-    (ds.activeSop?.steps?.length ?? 0) > 0 &&
-    doneCnt === (ds.activeSop?.steps?.length ?? 0);
-  const { selectedStd, selectedVer, selectedTest, manualMode } = ds;
+  // 測試內容、步驟與手動模式都直接讀後端送的那份，畫面不留副本：留了就得自己判斷什麼時候
+  // 該丟掉，換了測試或從別處停掉時會停在舊的那一份
+  const deviceSop = useMemo(() => parseSop(data.active_sop_json), [data.active_sop_json]);
+  // 收尾降溫時後端還留著測試內容（算降溫速率要用），但測試已經結束，步驟清單不再顯示
+  const activeSop = isActive ? deviceSop : null;
+  const completedSteps = toStepMap(data.completed_step_ids);
+  const doneCnt = Object.keys(completedSteps).length;
+  const allStepsDone = !!activeSop?.steps?.length && doneCnt === activeSop.steps.length;
+  const manualMode = !!data.manual_mode;
+  const { selectedStd, selectedVer, selectedTest } = ds;
   const stdData = selectedStd ? standardTree[selectedStd] : null;
   const verData = selectedVer ? stdData?.versions?.[selectedVer] : null;
   const testData = selectedTest ? verData?.tests?.[selectedTest] : null;
 
   const updateDS = (id, patch) =>
     setDeviceStates((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+
+  // 存成功後先把後端回的結果放進畫面，不用等下一次設備推送
+  const patchDevice = (id, patch) =>
+    setAllDevices((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
 
   useEffect(() => {
     if (!isEmergency) {
@@ -189,55 +189,16 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
 
   const syncDeviceSnapshot = useCallback((map) => {
     setAllDevices(map);
+    // 測試條件還沒選過的設備，帶出它正在跑的那一個
     setDeviceStates((prev) => {
-      let changed = false;
       const next = { ...prev };
+      let changed = false;
       DEVICE_IDS.forEach((id) => {
-        const cur = map[id];
-        if (!cur) return;
-        const p = prev[id];
-        let restoredSop = p.activeSop;
-        if (!restoredSop && cur.active_sop_json) {
-          try {
-            restoredSop = JSON.parse(cur.active_sop_json);
-          } catch {
-            /* ignore */
-          }
-        }
-        // EMERGENCY 清除；測試自然完成（IDLE + 執行紀錄已存）也清除，跳回選擇畫面
-        if (!cur.active_sop_json && p.activeSop && cur.status === "EMERGENCY")
-          restoredSop = null;
-        const completedCleanup =
-          cur.status === "IDLE" && !cur.active_sop_json && p.activeSop && p.savedExecutionId;
-        if (completedCleanup) restoredSop = null;
-        const selPatch =
-          restoredSop && !p.selectedStd && cur.active_sop_json
-            ? { _pendingRestoreSopId: restoredSop.sop_id }
-            : {};
-        // 步驟與手動模式以後端為準，這裡只是照著顯示。只在測試進行中同步：回待機時後端會清空，
-        // 但補存執行紀錄還要用測試結束前的那一份。也只同步正在看的這台：補存是看「手上有沒有
-        // 步驟」決定要不要存，沒看過的設備也帶著步驟的話，切過去就會多存一筆
-        const runPatch = {};
-        if (id === selectedDevice && ACTIVE_STATUSES.includes(cur.status)) {
-          const steps = toStepMap(cur.completed_step_ids);
-          if (!sameSteps(p.completedSteps, steps)) runPatch.completedSteps = steps;
-          if (p.manualMode !== !!cur.manual_mode) runPatch.manualMode = !!cur.manual_mode;
-          const curveFinished = ["ramp_to_ambient", "stabilize"].includes(cur.sim_phase);
-          if (p.curveFinished !== curveFinished) runPatch.curveFinished = curveFinished;
-        }
-        if (
-          restoredSop === p.activeSop && !completedCleanup &&
-          Object.keys(selPatch).length === 0 && Object.keys(runPatch).length === 0
-        )
-          return;
+        if (prev[id].selectedStd) return;
+        const sopId = parseSop(map[id]?.active_sop_json)?.sop_id;
+        if (!sopId || prev[id]._pendingRestoreSopId === sopId) return;
+        next[id] = { ...prev[id], _pendingRestoreSopId: sopId };
         changed = true;
-        next[id] = {
-          ...p,
-          activeSop: restoredSop,
-          ...(completedCleanup ? { savedExecutionId: null, chartHistory: [], chartStartedAt: null } : {}),
-          ...selPatch,
-          ...runPatch,
-        };
       });
       return changed ? next : prev;
     });
@@ -257,44 +218,6 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
     if (!active || liveDevices.length === 0) return;
     syncDeviceSnapshot(liveDeviceMap);
   }, [active, liveDevices, liveDeviceMap, syncDeviceSnapshot]);
-
-  // 設備回到 IDLE 時補齊 savedExecutionId
-  useEffect(() => {
-    if (data.status !== IDLE_STATUS) return;
-    // 快速跳轉 poll 漏掉 ramp_to_ambient 時，IDLE 後補存報告
-    // autoSave=true 而且步驟全部完成，代表 ExecutionPanel 正在處理；savingExecutionRef 防止並發重複存
-    const panelIsSaving = ds.autoSave && allStepsDone;
-    if (
-      ds.activeSop && !ds.savedExecutionId && !panelIsSaving && doneCnt > 0 &&
-      !savingExecutionRef.current.has(selectedDevice)
-    ) {
-      savingExecutionRef.current.add(selectedDevice);
-      const steps = ds.activeSop.steps || [];
-      // 最後看到的是溫度曲線已經走完，手上的步驟就是最終結果，照實際的存。
-      // 沒看到那一段（例如切去別的頁），自動步驟可能是舊的，設備既然回到待機就當成做完了；
-      // 人工步驟不管哪種情況都不代勾
-      const finalSteps = Object.fromEntries(
-        steps
-          .filter((s) => ds.completedSteps[s.step_id] || (!ds.curveFinished && s.auto_trigger))
-          .map((s) => [s.step_id, true]),
-      );
-      api.post("/api/sop-executions/", buildExecutionPayload({
-        sop: ds.activeSop,
-        deviceId: selectedDevice,
-        operator,
-        startedAt: lastStartedAtRef.current[selectedDevice],
-        manualMode,
-        completedSteps: finalSteps,
-      })).then((res) => {
-        setDeviceStates((p) => ({
-          ...p,
-          [selectedDevice]: { ...p[selectedDevice], savedExecutionId: res.data.id, autoSave: false, completedSteps: finalSteps },
-        }));
-      }).catch(() => {}).finally(() => {
-        savingExecutionRef.current.delete(selectedDevice);
-      });
-    }
-  }, [data.status, selectedDevice]); // eslint-disable-line
 
   useEffect(() => {
     if (!treeLoaded) return;
@@ -332,30 +255,12 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
         updateDS(selectedDevice, { chartHistory: [], chartStartedAt: null });
       return;
     }
-    lastStartedAtRef.current[selectedDevice] = startedAt;
     fetchHistory(selectedDevice, startedAt);
   }, [startedAt, currentStatus]); // eslint-disable-line
 
-  const simPhase = allDevices[selectedDevice]?.sim_phase || "";
-
-  // 切換設備時重置，避免把「換了一台」當成「相位變了」
-  useEffect(() => {
-    prevSimPhaseRef.current = simPhase;
-  }, [selectedDevice]); // eslint-disable-line
-
-  // 開始回常溫 = 溫度曲線走完（或被提前結束），標記自動存報告
-  useEffect(() => {
-    const prevPhase = prevSimPhaseRef.current;
-    prevSimPhaseRef.current = simPhase;
-    if (!prevPhase || prevPhase === simPhase || simPhase !== "ramp_to_ambient") return;
-    if (!ds.activeSop || !isActive) return;
-    updateDS(selectedDevice, { autoSave: true });
-  }, [simPhase]); // eslint-disable-line
-
   const startSop = async (confirmedOperator) => {
     if (!testData || starting) return;
-    const sopSteps = testData.steps || [];
-    if (!sopSteps.length) {
+    if (!testData.steps?.length) {
       setStartError("⚠️ SOP 步驟資料不完整，請確認後端設定後重試。");
       return;
     }
@@ -366,11 +271,6 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
         sop_id: testData.sop_id,
         device_id: selectedDevice,
         operator: confirmedOperator || "",
-      });
-      updateDS(selectedDevice, {
-        activeSop: { ...testData, steps: sopSteps },
-        completedSteps: {},
-        savedExecutionId: null,
       });
       await onScheduleChanged();
       showToast("測試已啟動", "success");
@@ -389,10 +289,7 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
     try {
       await api.post(`/api/stop/${selectedDevice}/${type}`);
       if (type === "normal" || type === "emergency") {
-        const patch = { completedSteps: {}, autoSave: false, safetyChecked: [false, false, false, false] };
-        if (type === "emergency") { patch.savedExecutionId = null; patch.activeSop = null; }
-        if (type === "normal") patch.activeSop = null; // 手動停止清掉步驟區；自然完成/跳轉由 IDLE effect 處理
-        updateDS(selectedDevice, patch);
+        updateDS(selectedDevice, { safetyChecked: [false, false, false, false] });
         setStartError("");
         const msg = type === "emergency" ? "緊急停止已執行" : "測試已停止";
         showToast(msg, "success");
@@ -418,7 +315,7 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
       title: "停止測試",
       type: "warning",
       message:
-        `要停止 ${selectedDevice} 上的「${ds.activeSop?.name || "目前測試"}」嗎？\n\n` +
+        `要停止 ${selectedDevice} 上的「${activeSop?.name || "目前測試"}」嗎？\n\n` +
         "剩餘步驟會被跳過，設備立刻開始降溫回到待機。",
       onConfirm: () => runAction(type),
     });
@@ -443,14 +340,14 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
   const saveStep = async (stepId, completed) => {
     try {
       const res = await api.post(`/api/devices/${selectedDevice}/progress`, { step_id: stepId, completed });
-      updateDS(selectedDevice, { completedSteps: toStepMap(res.data.completed_step_ids) });
+      patchDevice(selectedDevice, { completed_step_ids: res.data.completed_step_ids });
     } catch (e) {
       showToast(e.response?.data?.detail || "進度更新失敗", "error");
     }
   };
 
   const handleToggleStep = (stepId) => {
-    if (!ds.completedSteps[stepId]) return saveStep(stepId, true);
+    if (!completedSteps[stepId]) return saveStep(stepId, true);
     setConfirmModal({
       title: "取消步驟",
       message: `取消「Step ${stepId}」將清除後續所有步驟，確定？`,
@@ -461,7 +358,7 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
   const toggleManualMode = async () => {
     try {
       const res = await api.post(`/api/devices/${selectedDevice}/manual-mode`, { enabled: !manualMode });
-      updateDS(selectedDevice, { manualMode: res.data.manual_mode });
+      patchDevice(selectedDevice, { manual_mode: res.data.manual_mode });
       showToast(`${selectedDevice} 已切換為${res.data.manual_mode ? "手動" : "自動"}模式`, "success");
     } catch (e) {
       showToast(e.response?.data?.detail || "切換手動模式失敗", "error");
@@ -483,6 +380,7 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
 
       <MonitorSide
         data={data}
+        sop={deviceSop}
         ds={ds}
         doneCnt={doneCnt}
       />
@@ -512,14 +410,14 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
             />
           )}
 
-          {ds.activeSop && (
+          {activeSop && (
             <section className="operation-box">
               <div className="box-header" style={{ justifyContent: "space-between" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span>📋</span>
-                  <h2 style={{ fontSize: 13 }}>{ds.activeSop.name}</h2>
+                  <h2 style={{ fontSize: 13 }}>{activeSop.name}</h2>
                 </div>
-                {isAdmin && isActive && (
+                {isAdmin && (
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
                       onClick={toggleManualMode}
@@ -562,29 +460,22 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
                 )}
               </div>
               <StepList
-                steps={ds.activeSop.steps || []}
-                completedSteps={ds.completedSteps}
+                steps={activeSop.steps || []}
+                completedSteps={completedSteps}
                 onToggle={handleToggleStep}
-                editable={isAdmin && isActive}
+                editable={isAdmin}
                 manualMode={manualMode}
                 isAdmin={isAdmin}
-                savedExecutionId={ds.savedExecutionId}
+                savedExecutionId={data.saved_execution_id}
                 uploadPhoto={uploadPhoto}
                 photoUploading={photoUploading}
               />
-              {((allStepsDone && (isActive || isFinishing)) || (ds.savedExecutionId && !ds.activeSop && !isActive)) && (
+              {allStepsDone && (
                 <ExecutionPanel
-                  activeSop={ds.activeSop}
+                  activeSop={activeSop}
                   selectedDevice={selectedDevice}
-                  completedSteps={ds.completedSteps}
-                  operator={operator}
-                  startedAt={data.started_at}
-                  savedExecutionId={ds.savedExecutionId}
-                  autoSave={ds.autoSave}
-                  manualMode={manualMode}
-                  onSaved={(id) => {
-                    updateDS(selectedDevice, { savedExecutionId: id, autoSave: false });
-                  }}
+                  savedExecutionId={data.saved_execution_id}
+                  onSaved={(id) => patchDevice(selectedDevice, { saved_execution_id: id })}
                   onError={setStartError}
                 />
               )}
