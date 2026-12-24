@@ -21,12 +21,15 @@ from sqlalchemy.orm import Session
 from .auto_steps import newly_done_steps, step_ids
 from .constants import AMBIENT_HUMIDITY, AMBIENT_TEMP
 from .models import DeviceState, Schedule, SessionLocal, SopExecution, StepRecord, User
-from .utils import _now_utc, _now_utc_naive, parse_iso_utc, total_pause_seconds
+from .utils import _now_utc, _now_utc_naive, _to_naive_utc, parse_iso_utc, total_pause_seconds
 
 _UNSET = object()
 
 # 排程時間到、由系統自己啟動時，啟動列的操作人員記這個
 SCHEDULE_OPERATOR = "排程系統"
+
+# 高溫保持、低溫保持、常溫穩定各自從什麼時候開始算
+_HOLD_START_FIELDS = ("dwell_high_start", "dwell_low_start", "stab_start")
 
 
 class _ExecutionCreationFailed(Exception):
@@ -70,6 +73,36 @@ def _idle_patch() -> dict[str, Any]:
         "paused_at": None,
         "pause_accum_seconds": 0.0,
     }
+
+
+def _exclude_idle_time(item: Mapping[str, Any], seconds: float) -> dict[str, Any]:
+    """測試有一段時間沒在跑（暫停、後端關掉、電腦睡眠），回傳把它扣掉要改的欄位。
+
+    兩件事要一起改：記進暫停累計，預計結束時間才會往後移；進行中的保持與常溫穩定的起點往後移，
+    因為後端重啟後，模擬器只能用「現在減起點」算已經保持多久，不移的話這段會被當成保持時間，
+    測試就提早結束。只移已經開始的那段，還沒進入保持時的暫停不會影響到它。
+    """
+    shift = datetime.timedelta(seconds=seconds)
+    return {
+        "pause_accum_seconds": float(item.get("pause_accum_seconds") or 0.0) + seconds,
+        **{
+            field: (_to_naive_utc(item[field]) + shift).isoformat()
+            for field in _HOLD_START_FIELDS
+            if item.get(field)
+        },
+    }
+
+
+def _skip_backend_downtime(item: dict[str, Any], last_saved: datetime.datetime | None) -> None:
+    """執行中的測試，後端關掉的時間當成暫停：保持不算進去，預計結束時間跟著往後移。
+
+    還原回來的溫度與相位就是最後一次存檔時的樣子，所以從那一刻起算。暫停中的不用處理，
+    paused_at 還在，按繼續時會連關機的時間一起結算。不到一秒的不計。
+    """
+    if item["status"] != "RUNNING" or last_saved is None:
+        return
+    downtime = max(0, int((_now_utc_naive() - last_saved).total_seconds()))
+    item.update(_exclude_idle_time(item, downtime))
 
 
 def _operator_name(db: Session, started: SopExecution) -> str | None:
@@ -205,7 +238,7 @@ def _save(
         state.sim_cycle = item.get("sim_cycle", 0)
         state.dwell_half_fired = item.get("dwell_half_fired", False)
 
-        for field in ("dwell_high_start", "dwell_low_start", "stab_start", "paused_at"):
+        for field in (*_HOLD_START_FIELDS, "paused_at"):
             value = item.get(field)
             if value is not None:
                 if isinstance(value, str):
@@ -287,6 +320,7 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 if state.paused_at is not None else None,
                 "pause_accum_seconds": state.pause_accum_seconds or 0.0,
             }
+            _skip_backend_downtime(cache[device_id], state.updated_at)
         return cls(cache)
 
     def __getitem__(self, device_id: str) -> Mapping[str, Any]:
@@ -488,11 +522,14 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 after = {**before, "status": "PAUSED", "paused_at": now}
             else:
                 # 恢復執行：把這一段暫停結算進累計，估算結束時間才扣得到
+                this_pause = (
+                    total_pause_seconds(before, now) - float(before.get("pause_accum_seconds") or 0.0)
+                )
                 after = {
                     **before,
+                    **_exclude_idle_time(before, this_pause),
                     "status": "RUNNING",
                     "paused_at": None,
-                    "pause_accum_seconds": total_pause_seconds(before, now),
                 }
             await self._persist(device_id, after)
             self._publish(device_id, after)
@@ -564,6 +601,7 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         check_steps: Iterable[int] = (),
         uncheck_steps: Iterable[int] = (),
         jumped: bool = False,
+        idle_seconds: float = 0.0,
         expected_statuses: Sequence[str] | None = None,
         expected_sim_phase: str | None | object = _UNSET,
         complete: bool = False,
@@ -578,6 +616,8 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         步驟只收「勾哪幾步、取消哪幾步」，不收整份清單：模擬器與幾個瀏覽器會同時寫，
         收整份的話，晚到的那份會蓋掉別人剛勾的。自動步驟在這裡照相位變化補上；
         jumped=True 代表相位是人跳過去的，被跳過的步驟不算做到。
+
+        idle_seconds 是模擬器停住、測試沒有前進的秒數（例如電腦睡眠），當成暫停扣掉。
 
         save_result=True 是測試還在跑就先存結果，給人拿報告；步驟都做到、開始回常溫時會自己存一次。
         測試照常進行，編號放在 saved_execution_id，畫面看到它就顯示下載。重啟後不留，再存一次也是同一筆。
@@ -611,6 +651,8 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
             for field, value in values.items():
                 if value is not _UNSET:
                     after[field] = value
+            if idle_seconds:
+                after.update(_exclude_idle_time(after, idle_seconds))
 
             done = set(before.get("completed_step_ids") or ())
             changed = (

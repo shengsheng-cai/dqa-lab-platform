@@ -54,8 +54,10 @@ idle → ramp_to_low → ramp_to_high → dwell_high → ramp_to_low2 → dwell_
 - 同理，**中止不動排程**：手動停止或緊急收尾降完溫後，排程維持「進行中」、治具不歸還，由人員在排程頁面接續條件或取消排程來結案（中止後 `current_condition_index` 沒動，所以那條還要重跑，按鈕是「開始第 N 條件」而不是「確認完成」；
   畫面不會寫「第 N 條已完成」——索引在這裡跟自然跑完長得一樣，分不出來，說法一律走
   `client/src/utils/scheduleProgress.js`，見 `frontend.md`）。模擬器只發一則「測試已中止」通知，不得自己標完成——那會留下跑到一半卻記成完成的排程，還會把還在人手上的治具提前記成已還
-- 重啟後自動從 device_states 恢復 sim_phase（含 `stab_start`），不從頭開始。已知缺口：暫停中重啟時，
-  保持與常溫穩定會把暫停的時間也算進去、提早結束；沒有重啟的暫停計時是對的
+- 重啟後自動從 device_states 恢復 sim_phase（含 `stab_start`），不從頭開始。
+  **測試沒在跑的時間（暫停、後端關掉、電腦睡眠）不算進保持，預計結束時間跟著往後移**。三種情況都走
+  `device_state.py` 的 `_exclude_idle_time`，不要只改其中一半。後端關了多久看最後一次存檔的時間（`updated_at`），
+  睡眠看模擬器兩輪隔了多久。由 `backend/tests/test_pause_restart.py` 守著
 - 管理者可以手動跳相位（`POST /api/devices/{id}/set-phase`，Demo 與手動接管用），只收 RUNNING／PAUSED 的設備。
   已知缺口：它只檢查相位名稱存在，不檢查這個測試條件有沒有那個相位，直接打 API 跳到不支援的相位會讓模擬器停掉
 

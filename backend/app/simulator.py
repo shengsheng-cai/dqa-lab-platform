@@ -8,7 +8,7 @@ from typing import Optional
 
 from .models import SessionLocal, DeviceData
 from .standards import get_ramp_rate, get_standard
-from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading
+from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading, total_pause_seconds
 from . import device_state
 from .schedule_service import (
     advance_running_condition,
@@ -19,6 +19,9 @@ from .constants import AMBIENT_TEMP, AMBIENT_HUMIDITY, STABILIZATION_MINUTES
 from .line import push_message
 
 logger = logging.getLogger("app")
+
+# 兩輪隔太久（電腦睡眠、重啟）時，一輪最多只推進這麼多秒，避免溫度一次跳太多
+MAX_TICK_SECONDS = 10.0
 
 
 @dataclasses.dataclass
@@ -71,7 +74,8 @@ def _accum_dwell_elapsed(
     dwell_key: str, dwell_start, now, elapsed_seconds: float, dwell_elapsed_times: dict
 ) -> float:
     """每 tick 累計 elapsed_seconds（已 cap 10s）。live 進 dwell 時 _set_dwell_start 已把
-    已 dwell 秒數釘為 0；只有重啟後（dwell_elapsed 尚未建立）才用 wall-clock 播種接回進度。"""
+    已 dwell 秒數釘為 0；只有重啟後（dwell_elapsed 尚未建立）才用 wall-clock 播種接回進度。
+    測試沒在跑的時間不會混進來：device_state 的 _exclude_idle_time 已經把起點往後移了那段長度。"""
     if dwell_key not in dwell_elapsed_times:
         dwell_elapsed_times[dwell_key] = max(0.0, (now - dwell_start).total_seconds())
     else:
@@ -343,6 +347,7 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
     dwell_start_times: dict = {}
     dwell_elapsed_times: dict = {}
     last_tick: dict = {}
+    last_paused: dict = {}  # 上一輪時總共暫停了多久，用來分出兩輪之間有多少是暫停
 
     while True:
         now = _now_utc_naive()
@@ -368,8 +373,20 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
             # 計算真實 elapsed 時間，避免 asyncio.sleep 不精確導致升溫速率偏慢
             prev = last_tick.get(device_id)
             elapsed_seconds = (now - prev).total_seconds() if prev else 1.0
-            elapsed_seconds = min(elapsed_seconds, 10.0)  # 防止重啟後一次跳太多
+            # 超過上限的部分測試沒有前進，要當成暫停扣掉，不然預計結束時間會太早；
+            # 其中人按暫停的那段另外會扣，不能再扣一次
+            now_utc = now.replace(tzinfo=datetime.timezone.utc)
+            paused_total = total_pause_seconds(item, now_utc)
+            paused_since = max(0.0, paused_total - last_paused.get(device_id, paused_total))
+            stalled_seconds = elapsed_seconds - MAX_TICK_SECONDS - paused_since
+            elapsed_seconds = min(elapsed_seconds, MAX_TICK_SECONDS)
             last_tick[device_id] = now
+            if status in ("RUNNING", "PAUSED") and stalled_seconds > 0:
+                stalled = await states.advance(
+                    device_id, idle_seconds=stalled_seconds, expected_statuses=(status,),
+                )
+                item = dict(stalled.after)
+            last_paused[device_id] = total_pause_seconds(item, now_utc)
 
             if status == "RUNNING":
                 await _sim_handle_running(device_id, item, now, dwell_start_times, dwell_elapsed_times, elapsed_seconds)
