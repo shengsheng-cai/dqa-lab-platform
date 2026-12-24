@@ -1,11 +1,14 @@
 import os
 import time
+import hmac
+import hashlib
 import secrets
 import datetime
 import logging
 import threading
+from functools import lru_cache
 from types import SimpleNamespace
-from typing import Optional
+from typing import NamedTuple, Optional
 import bcrypt as _bcrypt
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -23,7 +26,14 @@ _fail_tracker: dict = {}
 _FAIL_TRACKER_MAXSIZE = 1000
 _guest_hint_lock = threading.Lock()
 _ws_ticket_lock = threading.Lock()
-_ws_tickets: dict[str, float] = {}
+
+
+class WsTicket(NamedTuple):
+    expires_at: float
+    guest_credential: Optional[str]  # 訪客連線才有，之後要靠它回頭確認還有沒有效
+
+
+_ws_tickets: dict[str, WsTicket] = {}
 
 TOKEN_TTL = 8 * 60 * 60  # 8 小時
 WS_TICKET_TTL_SECONDS = 30
@@ -207,11 +217,11 @@ def logout(request: Request):
     return {"ok": True}
 
 
-def _issue_ws_ticket() -> str:
+def _issue_ws_ticket(guest_credential: Optional[str] = None) -> str:
     """簽發短效、一次性的 WebSocket 握手憑證。"""
     now = time.monotonic()
     with _ws_ticket_lock:
-        expired = [ticket for ticket, expires_at in _ws_tickets.items() if expires_at < now]
+        expired = [ticket for ticket, issued in _ws_tickets.items() if issued.expires_at < now]
         for ticket in expired:
             _ws_tickets.pop(ticket, None)
 
@@ -220,25 +230,27 @@ def _issue_ws_ticket() -> str:
             _ws_tickets.pop(next(iter(_ws_tickets)))
 
         ticket = secrets.token_hex(32)
-        _ws_tickets[ticket] = now + WS_TICKET_TTL_SECONDS
+        _ws_tickets[ticket] = WsTicket(now + WS_TICKET_TTL_SECONDS, guest_credential)
         return ticket
 
 
-def consume_ws_ticket(ticket: str) -> bool:
-    """原子地消耗 ticket；不論成功、過期或重放都不可再用。"""
+def consume_ws_ticket(ticket: str) -> Optional[WsTicket]:
+    """原子地消耗 ticket；不論成功、過期或重放都不可再用。無效時回 None。"""
     if not ticket:
-        return False
+        return None
     now = time.monotonic()
     with _ws_ticket_lock:
-        expires_at = _ws_tickets.pop(ticket, None)
-    return expires_at is not None and expires_at >= now
+        issued = _ws_tickets.pop(ticket, None)
+    return issued if issued is not None and issued.expires_at >= now else None
 
 
 @router.post("/api/auth/ws-ticket", response_model=WebSocketTicketResponse)
-def create_ws_ticket():
+def create_ws_ticket(request: Request):
     """用現有 HTTP 認證換取 WebSocket 握手用的一次性 ticket。"""
+    is_guest = current_user(request).role == "guest"
     return WebSocketTicketResponse(
-        ticket=_issue_ws_ticket(),
+        # 用 get：帳號的角色也可能被填成 guest，那種帶的是帳號 token，沒有訪客憑證
+        ticket=_issue_ws_ticket(request.headers.get("X-Demo-Password") if is_guest else None),
         expires_in=WS_TICKET_TTL_SECONDS,
     )
 
@@ -537,8 +549,42 @@ def toggle_demo_token(token_id: int, request: Request, _: None = Depends(require
         return {"id": t.id, "is_active": t.is_active}
 
 
-def _validate_demo_token(provided: str) -> bool:
-    """驗證訪客 token 是否有效（不遞增 use_count，供 middleware 每次 request 呼叫）。"""
+@lru_cache(maxsize=1)
+def _guest_pass_key(demo_password: str) -> bytes:
+    # 刻意算得慢：拿到通行證的人可以離線一個一個猜 DEMO_PASSWORD，這讓每猜一次都要付代價。
+    # 後端自己只算一次就記住。
+    return hashlib.pbkdf2_hmac("sha256", demo_password.encode(), b"dqa-guest-pass", 600_000)
+
+
+def _issue_guest_pass(token: str) -> str:
+    """登入成功後發給訪客的通行證：token 加上一段只有後端算得出來的簽章。
+
+    之後的請求只認通行證、不認 token 本身，否則次數用完的 token 不登入也能直接打 API。
+    簽章是算出來的，不用存，所以後端重開之後已登入的人不必重登。
+    """
+    signature = hmac.new(_guest_pass_key(DEMO_PASSWORD), token.encode(), hashlib.sha256)
+    return f"{token}.{signature.hexdigest()}"
+
+
+def is_guest_credential_valid(credential: str) -> bool:
+    """登入後的訪客現在還能不能用：DEMO_PASSWORD，或 token 仍有效的通行證。"""
+    if DEMO_PASSWORD and credential == DEMO_PASSWORD:
+        return True
+    token, separator, _ = credential.rpartition(".")
+    # 用 bytes 比對：標頭可能帶非 ASCII 字元，compare_digest 對那種字串會直接拋例外
+    if not separator or not hmac.compare_digest(
+        credential.encode(), _issue_guest_pass(token).encode()
+    ):
+        return False
+    return _is_demo_token_active(token)
+
+
+def _is_demo_token_active(provided: str) -> bool:
+    """token 有沒有過期、停用或刪除。
+
+    這裡不看使用次數：次數只在登入時算（_use_demo_token）。在這裡也看的話，
+    最後一個名額一用掉，所有正在用這個 token 的人會一起被踢出去。
+    """
     try:
         with SessionLocal() as db:
             t = db.query(DemoToken).filter(
@@ -550,11 +596,9 @@ def _validate_demo_token(provided: str) -> bool:
             now = datetime.datetime.now(datetime.timezone.utc)
             if t.expires_at and t.expires_at.replace(tzinfo=datetime.timezone.utc) < now:
                 return False
-            if t.max_uses is not None and t.use_count >= t.max_uses:
-                return False
             return True
     except Exception:
-        logger.exception("_validate_demo_token 驗證失敗")
+        logger.exception("_is_demo_token_active 驗證失敗")
         return False
 
 
@@ -598,7 +642,11 @@ class DemoLoginRequest(BaseModel):
     token: str
 
 
-@router.post("/api/auth/demo-login")
+class DemoLoginResponse(BaseModel):
+    token: str  # 之後每次請求要帶的憑證，不是使用者輸入的那一串
+
+
+@router.post("/api/auth/demo-login", response_model=DemoLoginResponse)
 def demo_login(body: DemoLoginRequest, request: Request):
     ip = request.client.host
     tracker = _get_tracker(ip)
@@ -610,9 +658,14 @@ def demo_login(body: DemoLoginRequest, request: Request):
             status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
         )
 
-    if _use_demo_token(body.token) or (DEMO_PASSWORD and body.token == DEMO_PASSWORD):
+    credential = None
+    if DEMO_PASSWORD and body.token == DEMO_PASSWORD:
+        credential = body.token
+    elif _use_demo_token(body.token):
+        credential = _issue_guest_pass(body.token)
+    if credential:
         tracker["count"] = 0
-        return {"ok": True}
+        return DemoLoginResponse(token=credential)
 
     tracker["count"] += 1
     if tracker["count"] >= MAX_ATTEMPTS:
@@ -673,15 +726,15 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     # 方式二：X-Demo-Password（訪客模式）
-    # 優先查 demo_tokens DB；後備：環境變數 DEMO_PASSWORD（master key）
+    # 登入時發的通行證，或環境變數 DEMO_PASSWORD（master key）；token 本身不算
     if demo_token:
-        if _validate_demo_token(demo_token) or (DEMO_PASSWORD and demo_token == DEMO_PASSWORD):
+        if is_guest_credential_valid(demo_token):
             request.state.user_role = "guest"
             request.state.user_id = None
             request.state.username = None
             tracker["count"] = 0
             return await call_next(request)
-        # Token 格式存在但已失效（過期/耗盡/停用）→ 直接 401，不計入失敗次數
+        # Token 格式存在但已失效（過期/停用/刪除）→ 直接 401，不計入失敗次數
         # 避免合法的已過期 session 持續輪詢時封鎖 IP
         return JSONResponse(status_code=401, content={"detail": "Token 已失效，請重新登入"})
 

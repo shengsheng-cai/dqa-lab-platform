@@ -4,15 +4,12 @@ import ControlCenter from "./ControlCenter";
 import { ToastProvider } from "./components/Toast";
 import { API_BASE } from "./api";
 import api from "./api";
-import { SESSION_DURATION } from "./constants";
 import { clearSession } from "./utils/session";
 
-function isSessionValid() {
-  const userToken = localStorage.getItem("user_token");
-  if (userToken) return true;
-  const pwd = localStorage.getItem("demo_password");
-  const loginAt = parseInt(localStorage.getItem("demo_login_at") || "0");
-  if (pwd && Date.now() - loginAt < SESSION_DURATION) return true;
+// 只看有沒有登入痕跡，過期與否由後端決定。以前這裡會自己把登入滿 8 小時的訪客登出，
+// 使用次數已經用完的人就再也進不來，而他的 Token 其實還沒到期。
+function hasSession() {
+  if (localStorage.getItem("user_token") || localStorage.getItem("demo_password")) return true;
   clearSession();
   return false;
 }
@@ -95,9 +92,9 @@ function LoginPage({ onLogin }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token }),
       });
-      if (res.status === 401 || res.status === 429) {
-        const data = await res.json();
-        setError(data.detail || "Token 無效");
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "登入失敗");
       } else {
         const keysToRemove = [
           "user_token",
@@ -107,8 +104,8 @@ function LoginPage({ onLogin }) {
         ];
         keysToRemove.forEach(k => localStorage.removeItem(k));
 
-        localStorage.setItem("demo_password", token);
-        localStorage.setItem("demo_login_at", Date.now().toString());
+        // 存後端發的通行證，不是輸入的 Token：後端不認沒登入過的 Token
+        localStorage.setItem("demo_password", data.token);
         localStorage.setItem("user_role", "guest");
 
         Promise.resolve().then(onLogin);
@@ -370,7 +367,7 @@ function LoginPage({ onLogin }) {
                   {loading ? "驗證中..." : "進入系統"}
                 </button>
                 <span style={{ color: "#8b949e", fontSize: 11 }}>
-                  Token 由管理者生成，Session 有效期限：8 小時
+                  Token 由管理者生成，登入後可用到 Token 到期或停用
                 </span>
               </div>
             )}
@@ -388,7 +385,7 @@ function LoginPage({ onLogin }) {
 
 function App() {
   const navigate = useNavigate();
-  const [authed, setAuthed] = useState(() => isSessionValid());
+  const [authed, setAuthed] = useState(() => hasSession());
   const [role, setRole] = useState(getCurrentRole);
   const [displayName, setDisplayName] = useState(
     () => localStorage.getItem("user_display_name") || ""

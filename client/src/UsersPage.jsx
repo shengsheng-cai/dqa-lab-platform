@@ -375,8 +375,9 @@ function DemoTokenSection({ active, onUsersChanged }) {
 
       {/* Token 列表 */}
       {(() => {
+        // 次數用完不算失效：只是不能再有人登入，已經進來的人還在用，要停用得找得到這一列
         const visible = hideInactive
-          ? tokens.filter((t) => t.is_active && !t.expired && !t.used_up)
+          ? tokens.filter((t) => t.is_active && !t.expired)
           : tokens;
         const hiddenCount = tokens.length - visible.length;
         return (
@@ -422,7 +423,7 @@ function DemoTokenSection({ active, onUsersChanged }) {
                     onRetry={fetchTokens}
                   />
                 ) : visible.map((t) => {
-                  const invalid = !t.is_active || t.expired || t.used_up;
+                  const invalid = !t.is_active || t.expired;
                   return (
                     <tr key={t.id} style={{ borderBottom: "1px solid #21262d", opacity: invalid ? 0.5 : 1 }}>
                       <td style={{ padding: "8px 10px" }}>

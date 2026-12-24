@@ -161,3 +161,6 @@ make test-e2e ARGS="specs/ws-auth.spec.js"
 
 沒有涵蓋的部分：Hugging Face 的反向代理會不會轉送 subprotocol。E2E 是直接連 Uvicorn、
 中間沒有任何一層，所以這件事要靠部署後打開 Space、看設備卡是不是活的來確認。
+
+**2026-12-24 補充。** 「ticket 不帶身分」只適用到這一天。訪客的 ticket 現在會記住是哪張訪客憑證換來的，
+讓後端能在 Token 失效後切斷已經開著的連線。訪客換 ticket 也要先登入，直接拿 Token 換不到；收到的資料沒有改變。

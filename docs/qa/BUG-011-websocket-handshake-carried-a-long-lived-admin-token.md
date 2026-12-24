@@ -194,3 +194,9 @@ deliberately altered the spec fails, and it passes again once restored.
 Not covered: whether the Hugging Face reverse proxy forwards the subprotocol
 header. The E2E connects straight to Uvicorn with nothing in between, so this
 one is confirmed by opening the deployed Space and seeing live device cards.
+
+**Addendum, 2026-12-24.** "The ticket is anonymous" held only until this date. A
+guest's ticket now remembers which guest credential it was exchanged for, so the
+server can cut a connection that is already open once the token stops being
+valid. Guests must also log in before exchanging for a ticket; presenting the
+token itself no longer works. What they receive is unchanged.

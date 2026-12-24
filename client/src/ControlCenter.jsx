@@ -353,7 +353,8 @@ export default function ControlCenter({ role, displayName, onLogout }) {
       ]);
       setUsersSummary({
         admin: usersRes.data.filter(u => u.role === "admin" && u.is_active).length,
-        validTokens: tokensRes.data.filter(t => t.is_active && !t.expired && !t.used_up).length,
+        // 次數用完的也算有效，已經進來的人還在用（跟人員管理頁的清單同一條判準）
+        validTokens: tokensRes.data.filter(t => t.is_active && !t.expired).length,
       });
       setUsersSummaryError("");
     } catch (e) {

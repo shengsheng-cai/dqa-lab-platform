@@ -28,11 +28,16 @@ export async function loginAsAdmin(page) {
   await expect(page.getByPlaceholder("密碼")).toBeHidden();
 }
 
-// 用訪客身分登入。用 DEMO_PASSWORD master key 進，不用先開 token。
-export async function loginAsGuest(page) {
+// 只把訪客 Token 送出去，不管進不進得去。要驗「進不來」的測試用這支。
+export async function submitGuestToken(page, token) {
   await page.goto("/");
   await page.getByRole("button", { name: "訪客模式" }).click();
-  await page.getByPlaceholder(/訪客 Token/).fill(requireEnv("E2E_DEMO_PASSWORD"));
+  await page.getByPlaceholder(/訪客 Token/).fill(token);
   await page.getByRole("button", { name: "進入系統" }).click();
+}
+
+// 用訪客身分登入。預設用 DEMO_PASSWORD master key 進，不用先開 token。
+export async function loginAsGuest(page, token = requireEnv("E2E_DEMO_PASSWORD")) {
+  await submitGuestToken(page, token);
   await expect(page.getByPlaceholder(/訪客 Token/)).toBeHidden();
 }

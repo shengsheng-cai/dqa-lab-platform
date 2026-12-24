@@ -1,4 +1,4 @@
-"""一鍵訪客 Token 的登入與唯讀存取回歸測試。"""
+"""訪客 Token 的登入、使用次數與唯讀存取回歸測試。"""
 
 import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -49,7 +49,7 @@ def test_one_click_guest_can_read_after_login_but_cannot_write(guest_app):
     login_response = client.post("/api/auth/demo-login", json={"token": token})
     assert login_response.status_code == 200
 
-    headers = {"X-Demo-Password": token}
+    headers = {"X-Demo-Password": login_response.json()["token"]}
     read_response = client.get("/api/protected-read", headers=headers)
     write_response = client.post("/api/protected-write", headers=headers)
 
@@ -118,3 +118,103 @@ def test_concurrent_guest_hint_requests_share_one_token(guest_app):
     assert len(tokens) == 1
     with Session() as db:
         assert db.query(DemoToken).filter(DemoToken.label == "auto-hint").count() == 1
+
+
+def _add_token(Session, **fields):
+    with Session() as db:
+        db.add(DemoToken(token="LIMITED1", **fields))
+        db.commit()
+
+
+def _login(client):
+    return client.post("/api/auth/demo-login", json={"token": "LIMITED1"})
+
+
+def _enter(client):
+    """登入並拿回之後要帶的通行證。"""
+    response = _login(client)
+    assert response.status_code == 200
+    return response.json()["token"]
+
+
+def _read(client, credential):
+    return client.get(
+        "/api/protected-read", headers={"X-Demo-Password": credential}
+    ).status_code
+
+
+def _ws_ticket(client, credential):
+    return client.post(
+        "/api/auth/ws-ticket", headers={"X-Demo-Password": credential}
+    ).status_code
+
+
+@pytest.mark.parametrize("max_uses", [1, 2])
+def test_use_limit_only_counts_logins_and_never_kicks_out_who_is_already_in(guest_app, max_uses):
+    """次數用完只擋下一個要登入的人；已經進來的人照常讀資料、照常接即時連線。"""
+    client, Session = guest_app
+    _add_token(Session, max_uses=max_uses)
+
+    passes = [_enter(client) for _ in range(max_uses)]
+
+    assert _login(client).status_code == 401
+    for guest_pass in passes:
+        assert _read(client, guest_pass) == 200
+        assert _ws_ticket(client, guest_pass) == 200
+
+    with Session() as db:
+        assert db.query(DemoToken).one().use_count == max_uses
+
+
+def test_token_itself_opens_nothing_without_logging_in(guest_app):
+    """不登入、直接拿 Token 打 API 一律不通，次數用完前後都一樣，否則次數等於繞得過去。"""
+    client, Session = guest_app
+    _add_token(Session, max_uses=1)
+
+    assert _read(client, "LIMITED1") == 401
+    assert _ws_ticket(client, "LIMITED1") == 401
+
+    _enter(client)  # 唯一的名額用掉了
+    assert _read(client, "LIMITED1") == 401
+    assert _ws_ticket(client, "LIMITED1") == 401
+
+
+def test_forged_or_transplanted_pass_is_rejected(guest_app):
+    """通行證後面那段只有後端算得出來：改掉、拿掉、接到別張 Token 上都不通。"""
+    client, Session = guest_app
+    _add_token(Session)
+    guest_pass = _enter(client)
+    with Session() as db:
+        db.add(DemoToken(token="OTHER001"))
+        db.commit()
+    signature = guest_pass.removeprefix("LIMITED1.")
+    assert signature != guest_pass
+
+    for forged in ("LIMITED1.", "LIMITED1." + "0" * len(signature), f"OTHER001.{signature}", "."):
+        assert _read(client, forged) == 401
+    # 標頭裡可以塞任何位元組，不能因此變成伺服器錯誤
+    assert client.get(
+        "/api/protected-read", headers={"X-Demo-Password": b"LIMITED1.\xe9\xff"}
+    ).status_code == 401
+
+
+@pytest.mark.parametrize("ended_by", ["expired", "disabled", "deleted"])
+def test_logged_in_guest_is_rejected_once_token_is_no_longer_valid(guest_app, ended_by):
+    client, Session = guest_app
+    _add_token(Session, max_uses=1)
+    guest_pass = _enter(client)
+    assert _read(client, guest_pass) == 200
+
+    with Session() as db:
+        row = db.query(DemoToken).one()
+        if ended_by == "expired":
+            row.expires_at = _now_utc_naive() - datetime.timedelta(minutes=1)
+        elif ended_by == "disabled":
+            row.is_active = False
+        else:
+            db.delete(row)
+        db.commit()
+
+    assert _read(client, guest_pass) == 401
+    assert _ws_ticket(client, guest_pass) == 401
+    assert _login(client).status_code == 401

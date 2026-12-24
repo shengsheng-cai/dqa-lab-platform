@@ -2,8 +2,6 @@
 
 export const DEVICE_IDS = ["CH-01", "CH-02", "CH-03", "CH-04", "CH-05"];
 
-export const SESSION_DURATION = 8 * 60 * 60 * 1000; // 8 小時（ms）
-
 // 輪詢間隔
 export const POLL_DEVICES_MS = 3000;    // 設備狀態
 export const POLL_FIXTURE_MS = 30000;   // 治具摘要
