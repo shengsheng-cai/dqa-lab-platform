@@ -58,14 +58,11 @@ engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=_connect_args, **_p
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def enable_sqlite_foreign_keys(target_engine) -> None:
+def _enable_sqlite_foreign_keys(target_engine) -> None:
     """打開 SQLite 的外鍵檢查。
 
     SQLite 預設不理會外鍵宣告，而且這個開關是每條連線各自設定，所以要掛在 connect 事件上。
     沒開的話，刪掉被引用的資料只會留下指向不存在資料的孤兒 ID，schema 上寫的關聯等於裝飾。
-
-    做成公開函式是因為測試自己建 engine，要能掛上同一份設定。Alembic 自己建的 engine
-    刻意不掛：SQLite 改表是「建新表→複製資料→丟掉舊表→改名」，開著外鍵檢查跑會被自己擋下來。
     """
     if target_engine.dialect.name != "sqlite":
         return
@@ -77,7 +74,27 @@ def enable_sqlite_foreign_keys(target_engine) -> None:
         cursor.close()
 
 
-enable_sqlite_foreign_keys(engine)
+def _discard_unsent_writes(dbapi_connection, _connection_record, _reset_state) -> None:
+    """連線歸還時，把還沒送出成功的內容退回。
+
+    送出（commit）失敗時 SQLite 的交易仍然有效，而 SQLAlchemy 還連線時會以為已經退回過就跳過。
+    沒存成的內容留在連線上，畫面說失敗、資料之後卻被別的存檔一起存進去；重試的地方會存兩次，
+    留著的那筆還占著寫入，害下一筆也存不進去。在這裡做一次，每個存檔的地方就不用各自記得退回。
+    """
+    dbapi_connection.rollback()
+
+
+def configure_engine(target_engine) -> None:
+    """每個 engine 都要有的設定，建好就掛上。
+
+    做成公開函式是因為測試自己建 engine，要能掛上同一份設定。Alembic 自己建的 engine
+    刻意不掛：SQLite 改表是「建新表→複製資料→丟掉舊表→改名」，開著外鍵檢查跑會被自己擋下來。
+    """
+    _enable_sqlite_foreign_keys(target_engine)
+    event.listen(target_engine, "reset", _discard_unsent_writes)
+
+
+configure_engine(engine)
 
 
 def _utcnow() -> datetime.datetime:

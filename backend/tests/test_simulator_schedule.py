@@ -208,6 +208,14 @@ def _seed_execution(Session, schedule_id=None) -> int:
         return execution.id
 
 
+def _advance(Session, execution_id):
+    """進度由呼叫方 commit；正式流程是跟設備回待機同一筆交易。"""
+    with Session() as db:
+        result = advance_running_condition(db, execution_id)
+        db.commit()
+        return result
+
+
 def _seed_running_schedule_with_loan(Session, loan_status="loaned") -> tuple[int, int]:
     """建立進行中排程 + 一筆治具借用列，回傳 (schedule_id, loan_id)。
     loan_status="loaned" 為已借出（帶借出時間）；"reserved" 為尚未借出的預約。"""
@@ -241,7 +249,7 @@ def test_ad_hoc_natural_completion_does_not_advance_future_schedule(patched_sess
     with patched_session("app.schedule_service") as Session:
         schedule_id = _seed_future_confirmed_schedule(Session)
 
-        result = advance_running_condition(_seed_execution(Session))
+        result = _advance(Session, _seed_execution(Session))
 
         assert result is None
         with Session() as db:
@@ -272,7 +280,7 @@ def test_advance_running_condition_bumps_index_without_completing(patched_sessio
     with patched_session("app.schedule_service") as Session:
         schedule_id, loan_id = _seed_running_schedule_with_loan(Session)
 
-        result = advance_running_condition(_seed_execution(Session, schedule_id=schedule_id))
+        result = _advance(Session, _seed_execution(Session, schedule_id=schedule_id))
 
         assert result is not None
         assert result.schedule_id == schedule_id
@@ -300,7 +308,7 @@ def test_condition_end_follows_execution_not_earliest_schedule_on_device(patched
         execution_id = _seed_execution(Session, schedule_id=later_id)
 
         assert running_schedule_info(execution_id).schedule_id == later_id
-        result = advance_running_condition(execution_id)
+        result = _advance(Session, execution_id)
 
         assert result.schedule_id == later_id
         assert result.project_number == "P002"

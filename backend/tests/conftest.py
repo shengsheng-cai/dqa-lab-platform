@@ -12,7 +12,7 @@ from sqlalchemy.pool import QueuePool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.device_state import DeviceStateManager
-from app.models import Base, User, enable_sqlite_foreign_keys
+from app.models import Base, User, configure_engine
 
 
 def _make_memory_db():
@@ -25,14 +25,15 @@ def _make_memory_db():
     資料庫的壽命綁在連線上：撐住它的是 create_all 用完還留在池子裡的那條，換成
     NullPool 之類不留連線的池子，表會憑空消失。
     用完由呼叫端負責 engine.dispose()：連線全關，這個具名 DB 就跟著消失，不必 drop_all。
-    外鍵檢查跟正式環境一樣打開，否則測試會放行正式環境擋得下來的孤兒資料。
+    連線設定跟正式環境用同一份：少了外鍵檢查，測試會放行正式環境擋得下來的孤兒資料；
+    少了存檔失敗後的退回，重試的測試會跟正式環境走不同的路。
     """
     engine = create_engine(
         f"sqlite:///file:dqa_test_{uuid.uuid4().hex}?mode=memory&cache=shared&uri=true",
         connect_args={"check_same_thread": False},
         poolclass=QueuePool,
     )
-    enable_sqlite_foreign_keys(engine)
+    configure_engine(engine)
     Base.metadata.create_all(engine)
     return engine, sessionmaker(bind=engine)
 

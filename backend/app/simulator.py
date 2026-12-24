@@ -3,14 +3,17 @@ import dataclasses
 import datetime
 import logging
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Optional
 
-from .models import SessionLocal, DeviceData
+from sqlalchemy.orm import Session
+
+from .models import SessionLocal, DeviceData, DeviceState
 from .standards import get_ramp_rate, get_standard
 from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading, total_pause_seconds
 from . import device_state
 from .schedule_service import (
+    ConditionAdvance,
     advance_running_condition,
     execution_belongs_to_schedule,
     running_schedule_info,
@@ -305,6 +308,7 @@ async def _apply_simulated_item_with_retry(
     expected_sim_phase: str | None,
     complete: bool = False,
     checkpoint: bool = False,
+    on_complete: Callable[[Session, DeviceState], None] | None = None,
     attempts: int = 2,
 ) -> device_state.TransitionResult | None:
     for attempt in range(attempts):
@@ -323,6 +327,7 @@ async def _apply_simulated_item_with_retry(
                 expected_sim_phase=expected_sim_phase,
                 complete=complete,
                 checkpoint=checkpoint,
+                on_complete=on_complete,
             )
         except Exception as error:
             if attempt + 1 < attempts:
@@ -340,8 +345,8 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
     """每秒推進所有設備，並以目前狀態與相位作為 optimistic-write 前提。
 
     記憶體狀態每個 tick 都會更新；感測資料與 device_state 每 10 個 tick 才落盤。
-    推進排程與發送通知等副作用，只能在狀態轉換成功後執行（執行紀錄跟狀態同一筆交易），
-    避免使用者操作與模擬器同時改狀態時重複結案。
+    測試自然跑完時，執行紀錄與排程進度跟回待機同一筆交易；發送通知只能在狀態轉換成功後
+    執行，避免使用者操作與模擬器同時改狀態時重複結案。
     """
     write_counters: dict = {}
     dwell_start_times: dict = {}
@@ -392,6 +397,13 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
                 await _sim_handle_running(device_id, item, now, dwell_start_times, dwell_elapsed_times, elapsed_seconds)
                 # 測試自然完成（ramp_to_ambient 降溫到 25°C）
                 if item.get("sim_phase") == "done":
+                    execution_id = item.get("active_execution_id")
+                    progress: ConditionAdvance | None = None
+
+                    def advance_schedule(db: Session, _state: DeviceState) -> None:
+                        nonlocal progress
+                        progress = advance_running_condition(db, execution_id)
+
                     completion = await _apply_simulated_item_with_retry(
                         states,
                         device_id,
@@ -399,34 +411,34 @@ async def data_simulator(states: device_state.DeviceStateManager) -> None:
                         expected_status="RUNNING",
                         expected_sim_phase=expected_sim_phase,
                         complete=True,
+                        on_complete=advance_schedule,
+                        attempts=3,
                     )
                     if completion is None or not completion.changed:
                         continue
-                    execution_id = completion.before.get("active_execution_id")
                     logger.info(f"[{device_id}] 測試自然完成，回待機。")
                     try:
-                        push_text = (
-                            f"✅ 測試完成\n設備：{device_id}\n"
-                            f"測試：{completion.before.get('running_sop_name')}"
-                        )
-                        if await asyncio.to_thread(execution_belongs_to_schedule, execution_id):
+                        push_text = None
+                        if progress is not None:
                             # 屬於排程的這裡只講條件完成，「測試完成」等人員在排程頁面確認後才推
-                            push_text = None
-                            progress = await asyncio.to_thread(advance_running_condition, execution_id)
-                            if progress:
-                                push_text = (
-                                    f"✅ 條件 {progress.new_index}/{progress.total} 完成\n"
-                                    f"專案：{progress.project_number} / {progress.sample_name}\n"
-                                    f"設備：{device_id}\n請至排程頁面確認下一步"
-                                )
-                                logger.info(
-                                    f"[{device_id}] 排程 {progress.schedule_id} "
-                                    f"條件 {progress.new_index}/{progress.total} 完成，等待人員確認"
-                                )
+                            push_text = (
+                                f"✅ 條件 {progress.new_index}/{progress.total} 完成\n"
+                                f"專案：{progress.project_number} / {progress.sample_name}\n"
+                                f"設備：{device_id}\n請至排程頁面確認下一步"
+                            )
+                            logger.info(
+                                f"[{device_id}] 排程 {progress.schedule_id} "
+                                f"條件 {progress.new_index}/{progress.total} 完成，等待人員確認"
+                            )
+                        elif not await asyncio.to_thread(execution_belongs_to_schedule, execution_id):
+                            push_text = (
+                                f"✅ 測試完成\n設備：{device_id}\n"
+                                f"測試：{completion.before.get('running_sop_name')}"
+                            )
                         if push_text and not completion.before.get("manual_mode"):
                             asyncio.create_task(push_message(push_text))
                     except Exception as e:
-                        logger.error(f"[{device_id}] 測試完成後的排程進度或通知失敗：{e}", exc_info=True)
+                        logger.error(f"[{device_id}] 測試完成通知失敗：{e}", exc_info=True)
                     continue
             elif status == "FINISHING":
                 completed = _sim_handle_finishing(item, current_temp, current_humi, elapsed_seconds)

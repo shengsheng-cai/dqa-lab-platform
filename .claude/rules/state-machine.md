@@ -24,6 +24,10 @@ IDLE → RUNNING ↔ PAUSED → FINISHING → IDLE
 - 停止的結束時間是按下的那一刻，降溫不算在內。啟動列已經有結束時間就代表結束過了，不會再動結果。
   要結束哪一筆一律看 `active_execution_id`，不得用「這台設備沒結束的那筆」去找
 - RUNNING 的測試自然完成時，simulator 走完 `ramp_to_ambient` 回常溫、再經 `stabilize` 穩定 30 分鐘到 `done`，此時已在常溫，由 `advance(complete=True)` 原子清回 IDLE（期間全程維持 RUNNING、設備仍占用）
+- **屬於排程的測試，「進度加一」跟回待機同一筆交易**（`advance_running_condition` 由 `advance` 的 `on_complete` 帶進去，自己不 commit）。
+  存不進去就兩件都不算：設備維持 RUNNING，每輪最多試三次，下一輪再試，所以不會出現設備已經待機、排程卻以為這條還沒跑，
+  人員一按確認就重跑同一個條件。不要拆回兩次存。條件完成的推播在存成功之後才發。
+  重試不會多加，靠的是存檔失敗會真的退回（見 `api-conventions.md` 的「存檔失敗」）
 - 所有狀態轉換只走 `DeviceStateManager` 的五個動詞：`start`、`finish`、`pause`、`emergency`、`advance`
 - 排程啟動一律走 `schedule_service.start_schedule`；不得由 route 先改排程狀態再另外啟動設備
 

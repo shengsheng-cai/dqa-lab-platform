@@ -17,6 +17,7 @@
 | **REQ-STATE-03** | 停止進行中的測試不會把排程標成完成：排程維持「進行中」、治具維持借出，因為中止不等於完成，結案只能由人來做 | R-03 | `backend/tests/test_simulator_schedule.py::test_manual_stop_keeps_schedule_running_and_fixture_untouched`；`::test_ad_hoc_manual_stop_ignores_future_schedule`；`backend/tests/test_execution_records.py::test_stopped_test_never_notifies_completion` | — | 已涵蓋模擬器呼叫的那層 service；通知由真的模擬器迴圈驅動，斷言只發一則、寫的是「測試已中止」。屬於排程時多出來的專案與提醒那兩行沒有斷言 |
 | **REQ-STATE-04** | 測試沒在跑的時間，不論是暫停、後端關掉還是電腦睡眠，都不算進保持與常溫穩定，測試不會因此提早結束；預計結束時間跟著往後移 | R-03 | `backend/tests/test_pause_restart.py` | — | 高溫保持、低溫保持與常溫穩定都由真的模擬器迴圈、落盤與還原驅動，時鐘是假的；暫停中重啟、繼續之後才重啟、執行中直接關掉，以及停住一段時間再醒來都有。睡眠是讓假時鐘跳兩小時模擬的 |
 | **REQ-STATE-05** | 步驟勾選與手動模式由後端記，每台設備、每次測試各記各的，所以每個瀏覽器看到的都一樣，重啟也還在：自動步驟照模擬器真的做到的打勾，提前結束而跳過的步驟不算，人工步驟絕不代勾，下一次測試從空白開始 | R-03 | `backend/tests/test_device_steps.py`；`tests/e2e/specs/device-steps-manual.spec.js` | — | 已涵蓋。每個測試條件都用模擬器自己的相位與落盤函式推到自然結束，核對自動步驟，但沒有經過最外層迴圈；瀏覽器測試涵蓋第二個瀏覽器、重新整理、取消步驟，以及存檔被拒絕。步驟的先後順序後端不擋，只有畫面會擋 |
+| **REQ-STATE-06** | 屬於排程的測試自然跑完時，排程進度跟設備回待機一起存：存不進去設備就維持占用並重試，所以按確認不會重跑已經跑完的條件，重試也不會讓進度多加 | R-03 | `backend/tests/test_execution_records.py::test_progress_is_retried_when_the_write_fails`；`::test_device_stays_busy_until_progress_is_saved` | — | 已涵蓋，走真的模擬器迴圈與 API 路由，驗過連續失敗一次、兩次、三次，寫入進度時與送出時都有；失敗是在資料庫那層模擬的，不是真的鎖住或硬碟滿 |
 | **REQ-UI-01** | 確認之後，排程列不需人工重新整理就會與後端狀態一致 | R-04 | `tests/e2e/specs/schedule-flow.spec.js` | [BUG-001](BUG-001-schedule-status-not-refreshed-after-confirm.zh-TW.md) | 已涵蓋 |
 | **REQ-UI-02** | 治具、排程、維護或人員寫入後，持久資料與畫面都要符合操作人員送出的內容，不必等待 30／60 秒輪詢兜底——左欄的摘要面板也算在內，它們只顯示控制中心持有的資料，不自己抓 | R-04 | `tests/e2e/specs/fixture-loan.spec.js`；`tests/e2e/specs/fixture-import-file.spec.js`；`tests/e2e/specs/schedule-flow.spec.js`；`tests/e2e/specs/maintenance-date-fields.spec.js`；`tests/e2e/specs/users-page-feedback.spec.js`；`backend/tests/test_maintenance.py::test_update_maintenance_can_clear_next_date` | — | 已涵蓋 |
 | **REQ-UI-03** | 停止進行中的測試會先問過，並寫出是哪一台、哪一支測試，讓誤點一下不會毀掉跑了幾小時的工作；緊急停止與它後續的降溫維持單擊，因為事故現場不該再多一道手續；設備在緊急狀態時，畫面只給降溫那條路，不出現啟動下一次測試的流程 | R-12 | `tests/e2e/specs/device-stop-confirm.spec.js`；`tests/e2e/specs/emergency-screen.spec.js` | — | 確認視窗、取消，以及緊急畫面上有什麼都已涵蓋 |
@@ -57,6 +58,7 @@
 | **REQ-AI-03** | AI 回答裡的 Markdown 記號不能變成多出來的星號給讀者看：標題裡的粗體與縮排的清單要認得出來，以 85.0°C 這類小數開頭的行也不能被拆成編號清單 | R-04 | `client/src/__tests__/markdownLine.test.js` | — | 涵蓋逐行解析；沒有斷言畫出來的畫面，單一星號的斜體不處理，也沒有測真實模型的回答 |
 | **REQ-OPS-01** | 核心背景工作（模擬器、排程器）停掉時，健康探測要跟著失敗並指出是哪一項；背景工作的例外一定要被讀取並記錄，不依賴垃圾回收時才補印 | R-10 | `backend/tests/test_health.py` | [BUG-012](BUG-012-dead-simulator-task-still-reported-a-healthy-service.zh-TW.md) | 涵蓋到探測本身說不說實話；部署端目前沒有消費者，回 503 之後會不會有人被通知到不在測試範圍 |
 | **REQ-DATA-01** | 宣告的關聯由資料庫來執行：刪掉一筆資料不會留下還指著它的資料，而且每條外鍵都要說明引用是被清空、被一起帶走，還是直接拒絕 | R-11 | `backend/tests/test_foreign_key_enforcement.py`、`backend/tests/test_schema_migrations.py` | [BUG-013](BUG-013-declared-foreign-keys-were-never-enforced.zh-TW.md) | 涵蓋的是 schema 宣告的範圍；已經含有孤兒的資料庫由 migration 擋下，不做自動修補 |
+| **REQ-DATA-02** | 存檔失敗就什麼都不留：畫面說失敗的資料，之後不會自己跑進資料庫，也不會擋到下一筆存檔 | R-03 | `backend/tests/test_failed_commit.py` | — | 已涵蓋，用真的 SQLite 檔案、由另一條連線占住，走新增不可用時段那條路；所有存檔共用同一份連線設定，其他存檔的地方沒有逐一斷言 |
 
 ## 作品範圍外
 

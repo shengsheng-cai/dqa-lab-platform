@@ -607,11 +607,13 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         complete: bool = False,
         checkpoint: bool = False,
         save_result: bool = False,
+        on_complete: Callable[[Session, DeviceState], None] | None = None,
     ) -> TransitionResult:
         """套用一次 simulator/driver 進展；complete=True 時原子清回 IDLE。
 
         自然跑完的那次，執行紀錄跟回待機在同一筆交易裡存：存不進去設備就還在執行中，
-        下一輪會再試，不會出現「已經回待機、紀錄卻沒有」。
+        下一輪會再試，不會出現「已經回待機、紀錄卻沒有」。呼叫端還有要一起成敗的寫入
+        （例如排程進度）就放 on_complete，只在 complete=True 時執行。
 
         步驟只收「勾哪幾步、取消哪幾步」，不收整份清單：模擬器與幾個瀏覽器會同時寫，
         收整份的話，晚到的那份會蓋掉別人剛勾的。自動步驟在這裡照相位變化補上；
@@ -709,11 +711,13 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
                 # 手動停止的在按下停止時就存過了，這裡會自己略過
                 finished = dict(after)
                 after.update(_idle_patch())
-                await self._persist(
-                    device_id,
-                    after,
-                    before_commit=lambda db, _state: end_execution(db, finished),
-                )
+
+                def include_completion(db: Session, state: DeviceState) -> None:
+                    end_execution(db, finished)
+                    if on_complete is not None:
+                        on_complete(db, state)
+
+                await self._persist(device_id, after, before_commit=include_completion)
             elif save_result:
                 def include_result(db: Session, _state: DeviceState) -> None:
                     started = _started_execution(db, after)

@@ -12,6 +12,7 @@
 """
 import asyncio
 import datetime
+import json
 
 import pytest
 from sqlalchemy import event
@@ -44,12 +45,12 @@ def _check_steps(client, *step_ids):
         ))
 
 
-def _add_schedule(Session, *, starts_in: datetime.timedelta) -> int:
+def _add_schedule(Session, *, starts_in: datetime.timedelta, conditions=(SOP_ID,)) -> int:
     start_time = _now_utc_naive() + starts_in
     with Session() as db:
         schedule = Schedule(
             project_number="P-001", sample_name="樣品", standard="IEC 60068",
-            device_id=DEVICE, conditions=f'["{SOP_ID}"]', status=ScheduleStatus.CONFIRMED,
+            device_id=DEVICE, conditions=json.dumps(conditions), status=ScheduleStatus.CONFIRMED,
             start_time=start_time, end_time=start_time + datetime.timedelta(hours=20),
         )
         db.add(schedule)
@@ -57,8 +58,10 @@ def _add_schedule(Session, *, starts_in: datetime.timedelta) -> int:
         return schedule.id
 
 
-def _start_schedule(client, Session) -> int:
-    sid = _add_schedule(Session, starts_in=datetime.timedelta(minutes=-1))
+def _start_schedule(client, Session, conditions=(SOP_ID,)) -> int:
+    sid = _add_schedule(
+        Session, starts_in=datetime.timedelta(minutes=-1), conditions=conditions,
+    )
     _ok(client.post(f"/api/schedules/{sid}/start"))
     return sid
 
@@ -123,6 +126,11 @@ def _assert_saved_once(Session, *, done, schedule_id=None) -> None:
     assert saved.schedule_id == started.schedule_id == schedule_id
     assert _steps(Session, started.id) == {}
     assert _steps(Session, saved.id) == {n: n in done for n in range(1, 6)}
+
+
+def _condition_index(Session, sid) -> int:
+    with Session() as db:
+        return db.get(Schedule, sid).current_condition_index
 
 
 def _executions(Session) -> list[SopExecution]:
@@ -375,8 +383,7 @@ def test_manual_mode_does_not_notify_when_finished(lab, simulator_tick, schedule
     assert states[DEVICE]["status"] == "IDLE"
     assert pushed == []
     if scheduled:  # 只是不通知，進度照樣往前，等人員確認
-        with Session() as db:
-            assert db.get(Schedule, sid).current_condition_index == 1
+        assert _condition_index(Session, sid) == 1
 
 
 def test_stopped_test_never_notifies_completion(lab, simulator_tick):
@@ -390,6 +397,98 @@ def test_stopped_test_never_notifies_completion(lab, simulator_tick):
     assert states[DEVICE]["status"] == "IDLE"
     assert len(pushed) == 1
     assert pushed[0].startswith("⏹ 測試已中止")
+
+
+# ── 跑完一個條件，排程進度跟回待機一起存 ─────────────────────────────────────
+
+
+@pytest.fixture(params=["寫入時失敗", "送出時失敗"])
+def fail_progress_write(lab, request):
+    """回傳一個函式：讓接下來幾次「排程進度加一」存不進資料庫，之後恢復正常。
+
+    送出（commit）時失敗要另外驗：那時加一已經寫在連線上，沒退回的話重試會再加一次，
+    還沒跑的條件就被跳過。
+    """
+    _client, Session, _states = lab
+    fail_on_commit = request.param == "送出時失敗"
+    with Session() as db:
+        engine = db.get_bind()
+    failures_left = 0
+    progress_written = False
+
+    def fail_once():
+        nonlocal failures_left, progress_written
+        progress_written = False
+        if failures_left:
+            failures_left -= 1
+            raise RuntimeError("database is locked")
+
+    def on_statement(_conn, _cursor, statement, *_rest):
+        nonlocal progress_written
+        if statement.startswith("UPDATE schedules SET current_condition_index"):
+            if fail_on_commit:
+                progress_written = True
+            else:
+                fail_once()
+
+    def on_commit(_conn):
+        if progress_written:
+            fail_once()
+
+    def set_failures(times):
+        nonlocal failures_left
+        failures_left = times
+
+    event.listen(engine, "before_cursor_execute", on_statement)
+    event.listen(engine, "commit", on_commit)
+    yield set_failures
+    event.remove(engine, "before_cursor_execute", on_statement)
+    event.remove(engine, "commit", on_commit)
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_progress_is_retried_when_the_write_fails(lab, simulator_tick, fail_progress_write, failures):
+    """進度沒寫進去，同一輪最多試三次；寫進去後照樣往前，確認後開始的是下一個條件。"""
+    client, Session, states = lab
+    tick, pushed = simulator_tick
+    sid = _start_schedule(client, Session, conditions=(SOP_ID, BY_HAND))
+    _almost_done(states)
+
+    fail_progress_write(failures)
+    tick(states)
+
+    assert states[DEVICE]["status"] == "IDLE"
+    assert _condition_index(Session, sid) == 1
+    assert len(_executions(Session)) == 2  # 啟動列加結果列，重試不會多存
+    assert len(pushed) == 1
+    assert pushed[0].startswith("✅ 條件 1/2 完成")
+    confirmed = _ok(client.post(f"/api/schedules/{sid}/confirm-condition")).json()
+    assert confirmed["sop_id"] == BY_HAND
+
+
+def test_device_stays_busy_until_progress_is_saved(lab, simulator_tick, fail_progress_write):
+    """三次都寫不進去：設備不回待機，確認會被擋下，不會重跑同一個條件；寫得進去後自己接上。"""
+    client, Session, states = lab
+    tick, pushed = simulator_tick
+    sid = _start_schedule(client, Session, conditions=(SOP_ID, BY_HAND))
+    _almost_done(states)
+
+    fail_progress_write(3)
+    tick(states)
+
+    assert states[DEVICE]["status"] == "RUNNING"
+    assert _condition_index(Session, sid) == 0
+    assert pushed == []
+    assert client.post(f"/api/schedules/{sid}/confirm-condition").status_code == 409
+    [started] = _executions(Session)
+    assert started.test_ended_at is None
+
+    tick(states)
+
+    assert states[DEVICE]["status"] == "IDLE"
+    assert _condition_index(Session, sid) == 1
+    assert len(_executions(Session)) == 2
+    assert len(pushed) == 1
 
 
 # ── 步驟都勾完時，先按「儲存並下載報告」────────────────────────────────────────

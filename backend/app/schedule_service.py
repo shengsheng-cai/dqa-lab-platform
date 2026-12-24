@@ -175,27 +175,26 @@ def _running_schedule_for_execution(db, execution_id: Optional[int]) -> Optional
     )
 
 
-def advance_running_condition(execution_id: Optional[int]) -> Optional[ConditionAdvance]:
+def advance_running_condition(db, execution_id: Optional[int]) -> Optional[ConditionAdvance]:
     """設備自然完成目前條件：current_condition_index +1，等待人員確認下一步。
 
     只推進索引，不完成排程、不歸還治具——最後一條也一樣，要由人員在排程頁面確認後
     才走完成。這次執行不屬於進行中排程時回 None（例如臨時 SOP，不得誤動同機台未來排程）。
+
+    不 commit，由呼叫方跟「設備回待機」放在同一筆交易：分兩次存的話，進度那次失敗就會變成
+    設備已經待機、排程卻以為這條還沒跑，人員一按確認就把同一個條件重跑一次。
     """
-    with SessionLocal() as db:
-        schedule = _running_schedule_for_execution(db, execution_id)
-        if schedule is None:
-            return None
-        new_index = schedule.current_condition_index + 1
-        result = ConditionAdvance(
-            schedule_id=schedule.id,
-            new_index=new_index,
-            total=len(_parse_conditions(schedule.conditions)),
-            project_number=schedule.project_number,
-            sample_name=schedule.sample_name,
-        )
-        schedule.current_condition_index = new_index
-        db.commit()
-        return result
+    schedule = _running_schedule_for_execution(db, execution_id)
+    if schedule is None:
+        return None
+    schedule.current_condition_index += 1
+    return ConditionAdvance(
+        schedule_id=schedule.id,
+        new_index=schedule.current_condition_index,
+        total=len(_parse_conditions(schedule.conditions)),
+        project_number=schedule.project_number,
+        sample_name=schedule.sample_name,
+    )
 
 
 def execution_belongs_to_schedule(execution_id: Optional[int]) -> bool:

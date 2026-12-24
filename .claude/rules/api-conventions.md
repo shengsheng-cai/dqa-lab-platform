@@ -122,6 +122,17 @@ async def my_route(...):
 
 實作參考：`sop.py`、`schedules.py`（`_patch_schedule_db` 等）、`fixture_excel.py`（`_run_import_db`）。設備狀態寫入則一律呼叫 `DeviceStateManager` 的五個 async 動詞，由 manager 在內部持 lock 並用 `asyncio.to_thread` 落盤。
 
+## 存檔失敗
+
+送出（`db.commit()`）失敗時 SQLite 的交易仍然有效，SQLAlchemy 還連線時又會以為已經退回過。以前沒存成的內容
+就留在連線上：畫面說失敗，資料之後卻被別的存檔一起存進去，重試的地方會存兩次，下一筆也被擋住。
+
+- **退回統一在 `models.py` 做**（`configure_engine` 掛上），連線歸還時處理。用 `with SessionLocal() as db:`
+  就有，各個存檔的地方不用自己補 `rollback()`
+- **另外建 engine 時要呼叫 `configure_engine`**（測試的 `conftest.py` 有），外鍵檢查也在裡面。Alembic 自己建的除外，
+  理由寫在那支函式裡
+- 由 `backend/tests/test_failed_commit.py` 守著，用真的檔案資料庫、真的占住來驗
+
 ## Datetime 慣例
 
 - DB 寫入一律用 `_now_utc_naive()`（`utils.py`），保持與 SQLite naive datetime 欄位一致
