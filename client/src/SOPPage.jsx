@@ -57,7 +57,7 @@ function restoreSelectionFromSopId(sopId, standardTree) {
 // 等待確認的排程（pendingSchedule）與確認動作都由 ControlCenter 給：那邊本來就每 3 秒
 // 輪詢一次進行中排程，設備卡與頂部橫幅都吃同一份。這裡以前自己再抓一次、自己送一次確認，
 // 於是在橫幅按過確認之後，這張卡片還留在畫面上，再按一次就回 400。
-const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleChanged, liveDevices = [], pendingSchedule = null, onConfirmCondition }) => {
+const SOPPage = ({ active = true, role, externalDevice, onOpenExecutions, onScheduleChanged, liveDevices = [], pendingSchedule = null, onConfirmCondition }) => {
   const { showToast } = useToast();
   const [selectedDevice, setSelectedDevice] = useState(externalDevice || DEVICE_IDS[0]);
   const [confirmingSched, setConfirmingSched] = useState(false);
@@ -84,7 +84,6 @@ const SOPPage = ({ active = true, externalDevice, onOpenExecutions, onScheduleCh
   );
   const [confirmModal, setConfirmModal] = useState(null);
   const [photoUploading, setPhotoUploading] = useState(null);
-  const role = localStorage.getItem("user_role") || "guest";
   const isAdmin = role === "admin";
   const liveDeviceMap = useMemo(() => {
     const map = {};

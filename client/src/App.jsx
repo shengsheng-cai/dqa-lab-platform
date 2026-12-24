@@ -2,9 +2,13 @@ import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import ControlCenter from "./ControlCenter";
 import { ToastProvider } from "./components/Toast";
-import { API_BASE } from "./api";
+import { useToast } from "./components/useToast";
+import { API_BASE, RESPONSE_TIMEOUT_MS, setSignedOut } from "./api";
 import api from "./api";
-import { clearSession } from "./utils/session";
+import { claimChats } from "./ai/aiStorage";
+import {
+  clearSession, clearSessionExpired, loginAttemptId, onSessionOwnerChange, sessionExpiredReason, startSession,
+} from "./utils/session";
 
 // 只看有沒有登入痕跡，過期與否由後端決定。以前這裡會自己把登入滿 8 小時的訪客登出，
 // 使用次數已經用完的人就再也進不來，而他的 Token 其實還沒到期。
@@ -18,32 +22,72 @@ function getCurrentRole() {
   return localStorage.getItem("user_role") || "guest";
 }
 
-async function fetchGuestHint() {
-  const res = await fetch(`${API_BASE}/api/auth/guest-hint`);
-  return (await res.json()).token;
+// 登入用的請求。連不上後端時 fetch 自己會拋錯；拿得到回應就代表後端開著，
+// 出錯要說是伺服器錯誤，不能說成 offline。那時的內容常常是純文字，不是 JSON。
+// 一直不回應也要放棄並說出來，不然按鈕會永遠停在「驗證中」。
+async function requestLogin(path, options) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    signal: AbortSignal.timeout(RESPONSE_TIMEOUT_MS),
+  });
+  const data = await res.json().catch((err) => {
+    if (err instanceof SyntaxError) return null;
+    throw err;  // 讀到一半逾時或斷線，不是內容格式的問題
+  });
+  if (res.ok && data) return data;
+  // 只有打錯（401）和被鎖（429）的說明是寫給登入的人看的
+  const reason = [401, 429].includes(res.status) && data?.detail;
+  const err = new Error(reason || `伺服器錯誤（${res.status}），請稍後再試`);
+  err.userFacing = true;
+  throw err;
 }
 
-function LoginPage({ onLogin }) {
+function postLogin(path, body) {
+  return requestLogin(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+async function fetchGuestHint() {
+  return (await requestLogin("/api/auth/guest-hint")).token;
+}
+
+function LoginPage({ onLogin, notice }) {
   const [mode, setMode] = useState("user");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pwdInput, setPwdInput] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(sessionExpiredReason);
   const [loading, setLoading] = useState(false);
   const [backendOffline, setBackendOffline] = useState(false);
-  const [oneClickAvailable, setOneClickAvailable] = useState(false);
+  const [oneClickAvailable, setOneClickAvailable] = useState(true);
   // 缺欄位時要把焦點送回那一欄，不能只是靜靜地不做事
   const usernameRef = useRef(null);
   const passwordRef = useRef(null);
   const tokenRef = useRef(null);
 
+  // 說過一次就好，之後重新整理不再出現
+  useEffect(() => clearSessionExpired(), []);
+
   useEffect(() => {
     fetchGuestHint()
       .then((token) => setOneClickAvailable(Boolean(token)))
+      // 問不到不等於沒開放。按鈕照樣留著，按下去會重新問，還是不行才說原因
       .catch(() => {});
   }, []);
 
+  const showLoginFailure = (err) => {
+    if (err.userFacing) setError(err.message);
+    // 等不到回應是 TimeoutError；回應讀到一半才逾時，Chrome 給的是 AbortError
+    else if (["TimeoutError", "AbortError"].includes(err.name)) setError("伺服器沒有回應，請稍後再試");
+    else setBackendOffline(true);
+  };
+
   const handleUserLogin = async () => {
+    // 送出中按鈕會停用，但在輸入欄按 Enter 不經過按鈕，要另外擋
+    if (loading) return;
     if (!username.trim()) {
       setError("請輸入帳號");
       usernameRef.current?.focus();
@@ -58,22 +102,17 @@ function LoginPage({ onLogin }) {
     setError("");
     setBackendOffline(false);
     try {
-      const res = await fetch(`${API_BASE}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "登入失敗");
-      } else {
-        localStorage.setItem("user_token", data.token);
-        localStorage.setItem("user_role", data.role);
-        localStorage.setItem("user_display_name", data.display_name);
-        onLogin();
-      }
-    } catch {
-      setBackendOffline(true);
+      const data = await postLogin("/api/auth/login", { username, password });
+      const owner = `user:${data.user_id}`;
+      claimChats(owner);
+      startSession({
+        user_token: data.token,
+        user_role: data.role,
+        user_display_name: data.display_name,
+      }, owner);
+      onLogin();
+    } catch (err) {
+      showLoginFailure(err);
     } finally {
       setLoading(false);
     }
@@ -86,41 +125,27 @@ function LoginPage({ onLogin }) {
     try {
       const token = await getToken();
       if (!token) {
-        setError("一鍵體驗目前無法使用，請稍後再試");
+        // 只有一鍵體驗會拿到空的：後端明確說沒開放，再按也沒用
+        setOneClickAvailable(false);
+        setError("目前沒有開放一鍵體驗");
         return;
       }
-      const res = await fetch(`${API_BASE}/api/auth/demo-login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "登入失敗");
-      } else {
-        const keysToRemove = [
-          "user_token",
-          "user_role",
-          "user_display_name",
-          "dqa_ai_chats_v2",
-        ];
-        keysToRemove.forEach(k => localStorage.removeItem(k));
+      const attemptId = loginAttemptId();
+      const data = await postLogin("/api/auth/demo-login", { token, attempt_id: attemptId });
+      const owner = `guest:${attemptId}`;
+      claimChats(owner);
+      // 存後端發的通行證，不是輸入的 Token：後端不認沒登入過的 Token
+      startSession({ demo_password: data.token, user_role: "guest" }, owner);
 
-        // 存後端發的通行證，不是輸入的 Token：後端不認沒登入過的 Token
-        localStorage.setItem("demo_password", data.token);
-        localStorage.setItem("user_role", "guest");
-
-        Promise.resolve().then(onLogin);
-      }
-    } catch {
-      setBackendOffline(true);
+      Promise.resolve().then(onLogin);
+    } catch (err) {
+      showLoginFailure(err);
     } finally {
       setLoading(false);
     }
   };
 
   const handleDemoLogin = () => {
-    // 送出中按鈕會停用，但在 Token 欄按 Enter 不經過按鈕，要另外擋
     if (loading) return;
     if (!pwdInput.trim()) {
       setError("請輸入訪客 Token");
@@ -388,9 +413,9 @@ function LoginPage({ onLogin }) {
                 </span>
               </div>
             )}
-            {error && (
+            {(error || notice) && (
               <span role="alert" style={{ color: "#f85149", fontSize: 13 }}>
-                {error}
+                {error || notice}
               </span>
             )}
           </>
@@ -400,6 +425,15 @@ function LoginPage({ onLogin }) {
   );
 }
 
+// 登出的結果回來時，人可能已經換成訪客進到系統裡，看不到登入頁上的說明
+function LogoutNotice({ notice }) {
+  const { showToast } = useToast();
+  useEffect(() => {
+    if (notice) showToast(notice, "error", 8000);
+  }, [notice, showToast]);
+  return null;
+}
+
 function App() {
   const navigate = useNavigate();
   const [authed, setAuthed] = useState(() => hasSession());
@@ -407,6 +441,7 @@ function App() {
   const [displayName, setDisplayName] = useState(
     () => localStorage.getItem("user_display_name") || ""
   );
+  const [logoutNotice, setLogoutNotice] = useState("");
 
   // 有 token 時，從後端驗證並刷新 role（防止 localStorage 被竄改）
   useEffect(() => {
@@ -414,6 +449,8 @@ function App() {
     const token = localStorage.getItem("user_token");
     if (!token) return;
     api.get("/api/auth/me").then((res) => {
+      // 回答晚回來時，人可能已經登出或換人登入，那是上一個人的身分，不能寫進去
+      if (localStorage.getItem("user_token") !== token) return;
       const { role: r, display_name: dn } = res.data;
       localStorage.setItem("user_role", r);
       localStorage.setItem("user_display_name", dn);
@@ -422,25 +459,42 @@ function App() {
     }).catch(() => {});
   }, [authed]);
 
-  const handleLogout = async () => {
+  // 分頁共用登入憑證，所以畫面要跟著目前登入的人換。不換的話，訪客那頁會出現停止測試的
+  // 按鈕，按下去用的卻是另一個分頁裡管理者的權限
+  useEffect(() => {
+    if (!authed) return;
+    return onSessionOwnerChange(() => window.location.reload());
+  }, [authed]);
+
+  // 先離開再通知後端：等後端回答的話，它卡住時畫面會一直停在原地
+  const handleLogout = () => {
+    setSignedOut(true);
     const token = localStorage.getItem("user_token");
-    if (token) {
-      try { await api.post("/api/auth/logout"); } catch { /* ignore */ }
-    }
     clearSession();
     navigate("/", { replace: true });
     setAuthed(false);
+    if (!token) return;
+    api.post("/api/auth/logout", null, {
+      headers: { "X-User-Token": token }, timeout: RESPONSE_TIMEOUT_MS,
+    }).catch((err) => {
+      // 401 是那份登入本來就失效了；帳號已經重新登入的話，舊的那份也跟著作廢
+      if (err.response?.status === 401 || localStorage.getItem("user_token")) return;
+      setLogoutNotice("已離開，但後端沒有確認登出，原本的登入最長 8 小時後才失效");
+    });
   };
 
   const handleLogin = () => {
+    setSignedOut(false);
+    setLogoutNotice("");
     setRole(getCurrentRole());
     setDisplayName(localStorage.getItem("user_display_name") || "");
     setAuthed(true);
   };
-  if (!authed) return <LoginPage onLogin={handleLogin} />;
+  if (!authed) return <LoginPage onLogin={handleLogin} notice={logoutNotice} />;
 
   return (
     <ToastProvider>
+      <LogoutNotice notice={logoutNotice} />
       <div style={{ height: "100vh", backgroundColor: "#0d1117", overflow: "hidden" }}>
         <ControlCenter role={role} displayName={displayName} onLogout={handleLogout} />
       </div>

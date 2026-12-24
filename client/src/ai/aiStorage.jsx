@@ -1,4 +1,5 @@
 // 對話儲存與管理（localStorage 存取、對話紀錄遷移、對話刪除等）
+import { sessionOwner } from "../utils/session";
 import { localDateStamp } from "../utils/timezone";
 
 const STORAGE_KEY = "dqa_ai_chats_v2";
@@ -125,6 +126,18 @@ export const loadChats = () => {
     store.activeConversationId = latest.id;
   }
   return store;
+};
+
+/**
+ * 登入時、記下新的人之前呼叫：上一個人的對話不留給下一個人。
+ * 沒記過上一個是誰（以前存的），只有訪客進來才清，不要讓管理者的紀錄憑空消失。
+ */
+export const claimChats = (owner) => {
+  const previous = sessionOwner();
+  if (previous ? previous !== owner : owner.startsWith("guest:")) {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_KEY);
+  }
 };
 
 /**

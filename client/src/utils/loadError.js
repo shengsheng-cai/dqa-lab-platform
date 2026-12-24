@@ -8,7 +8,8 @@ import { GENERIC_ERROR } from "../errorMessages";
 // 連錯誤回應的 body 都是 Blob，取不到 detail 字串。以前報告下載的失敗訊息寫死成
 // 「請確認後端連線」就是這樣來的，權限不足也顯示同一句。
 //
-// 401 不在下面的對照表裡：收到 401 一律清掉憑證並導回登入頁，沒有人來得及顯示訊息。
+// 401 不在下面的對照表裡：目前的憑證失效時會清掉並導回登入頁，沒有人來得及顯示訊息；
+// 上一次登入留下的請求被拒絕時不會導走，detail 由 api.js 換成請人再試一次。
 // axios 那條路由 api.js 的攔截器處理，走原生 fetch 的呼叫端自己呼叫 handleUnauthorized。
 
 const STATUS_MESSAGE = {
@@ -19,6 +20,7 @@ const STATUS_MESSAGE = {
 
 /** 回傳一句可以直接顯示的失敗原因 */
 export function describeLoadError(e) {
+  if (e?.code === "ECONNABORTED") return "伺服器沒有回應，請稍後重試";
   if (!e?.response) return "連不到伺服器，請確認後端是否正常運行";
 
   const { status, data } = e.response;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { DEVICE_IDS } from "./constants";
-import api, { WS_BASE } from "./api";
+import api, { RESPONSE_TIMEOUT_MS, WS_BASE } from "./api";
 
 const WS_TICKET_PROTOCOL_PREFIX = "dqa-ws-ticket.";
 
@@ -38,7 +38,7 @@ export function useDeviceWebSocket() {
 
     let ticket;
     try {
-      const response = await api.post("/api/auth/ws-ticket");
+      const response = await api.post("/api/auth/ws-ticket", null, { timeout: RESPONSE_TIMEOUT_MS });
       ticket = response.data.ticket;
     } catch {
       scheduleReconnect(myGeneration);

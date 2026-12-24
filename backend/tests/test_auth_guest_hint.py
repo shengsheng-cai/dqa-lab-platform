@@ -194,6 +194,31 @@ def test_use_limit_only_counts_logins_and_never_kicks_out_who_is_already_in(gues
         assert db.query(DemoToken).one().use_count == max_uses
 
 
+def test_retrying_the_same_login_does_not_spend_another_use(guest_app):
+    """回應沒送到時畫面會用同一個編號再試。那是同一次登入，不能又扣一次，把只有一次的人擋在外面。"""
+    client, Session = guest_app
+    _add_token(Session, max_uses=1)
+
+    def attempt(attempt_id):
+        return client.post(
+            "/api/auth/demo-login", json={"token": "LIMITED1", "attempt_id": attempt_id}
+        ).status_code
+
+    # 同時送也一樣：前一次可能還沒處理完，人就再按了
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        assert list(executor.map(attempt, ["same"] * 4)) == [200] * 4
+    with Session() as db:
+        assert db.query(DemoToken).one().use_count == 1
+
+    assert attempt("another") == 401
+
+    # 編號只免扣次數，停用的 Token 照樣進不來
+    with Session() as db:
+        db.query(DemoToken).update({DemoToken.is_active: False})
+        db.commit()
+    assert attempt("same") == 401
+
+
 def test_token_itself_opens_nothing_without_logging_in(guest_app):
     """不登入、直接拿 Token 打 API 一律不通，次數用完前後都一樣，否則次數等於繞得過去。"""
     client, Session = guest_app

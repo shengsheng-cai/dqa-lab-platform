@@ -27,6 +27,13 @@ def test_verify_password_wrong():
     assert verify_password("wrongpassword", hashed) is False
 
 
+def test_verify_password_does_not_cut_an_overlong_password():
+    """剛好 72 個位元組照常能用；多一個字就是不同的密碼，不能截掉後面當成一樣。"""
+    hashed = hash_password("a" * 72)
+    assert verify_password("a" * 72, hashed) is True
+    assert verify_password("a" * 73, hashed) is False
+
+
 def test_verify_password_empty_string():
     hashed = hash_password("secret")
     assert verify_password("", hashed) is False

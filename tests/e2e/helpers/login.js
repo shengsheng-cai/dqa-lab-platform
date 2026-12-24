@@ -16,19 +16,24 @@ function requireEnv(name) {
 
 export const adminPassword = () => requireEnv("E2E_ADMIN_PASSWORD");
 
+// 在目前這一頁填好管理員帳密送出，不管進不進得去。不換頁：有的測試要接著同一頁操作。
+export async function submitAdminLogin(page, password = adminPassword()) {
+  await page.getByPlaceholder("帳號").fill("admin");
+  await page.getByPlaceholder("密碼").fill(password);
+  await page.getByRole("button", { name: "登入", exact: true }).click();
+}
+
 // 用管理員身分登入。
 //
 // 註：smoke.spec.js 沒有用這個 helper，那支是在「測登入本身」，
 // 步驟要攤開來看得到，不能藏在函式裡。
 export async function loginAsAdmin(page) {
   await page.goto("/");
-  await page.getByPlaceholder("帳號").fill("admin");
-  await page.getByPlaceholder("密碼").fill(adminPassword());
-  await page.getByRole("button", { name: "登入", exact: true }).click();
+  await submitAdminLogin(page);
   await expect(page.getByPlaceholder("密碼")).toBeHidden();
 }
 
-async function openGuestLogin(page) {
+export async function openGuestLogin(page) {
   await page.goto("/");
   await page.getByRole("button", { name: "訪客模式" }).click();
 }

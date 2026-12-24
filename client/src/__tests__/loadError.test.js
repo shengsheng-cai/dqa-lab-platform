@@ -3,6 +3,10 @@ import { describeLoadError, describeResponseError } from "../utils/loadError";
 import { GENERIC_ERROR } from "../errorMessages";
 
 describe("describeLoadError", () => {
+  it("等不到回應跟連不到是兩回事", () => {
+    expect(describeLoadError({ code: "ECONNABORTED" })).toBe("伺服器沒有回應，請稍後重試");
+  });
+
   it("says the server is unreachable when there is no response at all", () => {
     expect(describeLoadError(new Error("Network Error")))
       .toBe("連不到伺服器，請確認後端是否正常運行");

@@ -99,6 +99,11 @@ async def observability_middleware(request: Request, call_next):
         response = await call_next(request)
         status_code = response.status_code
         return response
+    except Exception:
+        # 在這裡就回 500，外層的 CORSMiddleware 才來得及補跨來源標頭。放它往外拋的話，
+        # make dev（前後端不同網址）的瀏覽器讀不到這個回應，畫面會說成後端沒開
+        logger.exception("api_unhandled_error method=%s path=%s", request.method, path)
+        return PlainTextResponse("Internal Server Error", status_code=500)
     finally:
         duration_ms = (time.perf_counter() - start) * 1000
         msg = "api_request method=%s path=%s status=%s duration_ms=%.1f"

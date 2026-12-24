@@ -12,7 +12,7 @@ from typing import NamedTuple, Optional
 import bcrypt as _bcrypt
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from .models import SessionLocal, User, DemoToken
 from .utils import _now_utc_naive
@@ -37,6 +37,17 @@ class WsTicket(NamedTuple):
 
 _ws_tickets: dict[str, WsTicket] = {}
 
+# 被別處登入換掉的 Token，只拿來說明原因，不能登入。放記憶體：後端重開就忘了，
+# 那時改說一般的「已過期」，不影響安全
+_replaced_tokens: dict[str, None] = {}
+_REPLACED_TOKENS_MAXSIZE = 1000
+
+# 訪客這次登入的編號 → 記到什麼時候。同一個編號再來一次不重複扣次數
+_guest_attempts: dict[tuple[str, str], float] = {}
+_guest_attempt_lock = threading.Lock()
+GUEST_ATTEMPT_TTL_SECONDS = 600
+_GUEST_ATTEMPTS_MAXSIZE = 1000
+
 TOKEN_TTL = 8 * 60 * 60  # 8 小時
 # 一鍵體驗至少要能用 8 小時。發的時候給 24 小時，剩不到 8 小時才換新的，
 # 這樣同一個可以一直重複發，不用每按一次就多一筆。
@@ -55,6 +66,7 @@ SKIP_PATHS = {
     "/api/auth/guest-hint",
 }
 MAX_ATTEMPTS = 5
+BCRYPT_MAX_BYTES = 72
 BLOCK_SECONDS = 600
 
 router = APIRouter(tags=["auth"])
@@ -67,16 +79,26 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed: str) -> bool:
+    # bcrypt 只收 72 個位元組，超過會拋錯。這種密碼建不出來，所以一定是打錯；
+    # 不能截短再比，不然前 72 個位元組對就算過
+    if len(password.encode()) > BCRYPT_MAX_BYTES:
+        return False
     return _bcrypt.checkpw(password.encode(), hashed.encode())
 
 
 # ---------- Token（存 DB，重啟不失效）----------
 def create_token(user: User, db) -> str:
     token = secrets.token_hex(32)
-    expires = _now_utc_naive() + datetime.timedelta(seconds=TOKEN_TTL)
+    now = _now_utc_naive()
+    replaced = user.current_token
+    still_valid = replaced and user.token_expires_at and user.token_expires_at > now
     user.current_token = token
-    user.token_expires_at = expires
+    user.token_expires_at = now + datetime.timedelta(seconds=TOKEN_TTL)
     db.commit()
+    if still_valid:
+        while len(_replaced_tokens) >= _REPLACED_TOKENS_MAXSIZE:
+            _replaced_tokens.pop(next(iter(_replaced_tokens)), None)
+        _replaced_tokens[replaced] = None
     return token
 
 
@@ -665,6 +687,29 @@ def _use_demo_token(provided: str) -> bool:
 
 class DemoLoginRequest(BaseModel):
     token: str
+    # 畫面給這次登入的編號。沒收到回應時會帶同一個再試，才不會白扣一次
+    attempt_id: Optional[str] = Field(default=None, max_length=64)
+
+
+def _enter_with_demo_token(token: str, attempt_id: Optional[str]) -> bool:
+    """扣一次使用次數放人進來；同一次登入重試時只確認 token 還有效，不再扣。"""
+    if not attempt_id:
+        return _use_demo_token(token)
+    # 整段鎖住：前一次可能還在處理，不等它的話會看不到紀錄而又扣一次
+    with _guest_attempt_lock:
+        now = time.monotonic()
+        # dict 照放入順序排，所以最前面的最舊；過期的和超過上限的從那頭丟
+        while _guest_attempts:
+            oldest = next(iter(_guest_attempts))
+            if _guest_attempts[oldest] >= now and len(_guest_attempts) < _GUEST_ATTEMPTS_MAXSIZE:
+                break
+            _guest_attempts.pop(oldest)
+        if (token, attempt_id) in _guest_attempts:
+            return _is_demo_token_active(token)
+        entered = _use_demo_token(token)
+        if entered:
+            _guest_attempts[(token, attempt_id)] = now + GUEST_ATTEMPT_TTL_SECONDS
+        return entered
 
 
 class DemoLoginResponse(BaseModel):
@@ -684,7 +729,7 @@ def demo_login(body: DemoLoginRequest, request: Request):
             status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
         )
 
-    if _use_demo_token(body.token):
+    if _enter_with_demo_token(body.token, body.attempt_id):
         tracker["count"] = 0
         return DemoLoginResponse(token=_issue_guest_pass(body.token))
 
@@ -727,6 +772,10 @@ async def auth_middleware(request: Request, call_next):
             request.state.user_id = info["user_id"]
             request.state.username = info["username"]
             return await call_next(request)
+        if user_token in _replaced_tokens:
+            return JSONResponse(status_code=401, content={
+                "detail": "這個帳號已在別處登入，請重新登入", "code": "signed_in_elsewhere",
+            })
         return JSONResponse(
             status_code=401, content={"detail": "Token 無效或已過期，請重新登入"}
         )

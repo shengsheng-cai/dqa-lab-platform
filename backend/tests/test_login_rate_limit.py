@@ -201,6 +201,13 @@ def test_correct_password_on_the_last_attempt_still_gets_in(login_client):
     assert _login(login_client).status_code == 200
 
 
+@pytest.mark.parametrize("password", ["a" * 100, "密" * 30], ids=["英數", "中文"])
+def test_overlong_password_counts_as_a_wrong_one(login_client, password):
+    """bcrypt 只收 72 個位元組，超過會拋錯。那也是打錯密碼，要回 401 並照樣累積到封鎖。"""
+    codes = [_login(login_client, password).status_code for _ in range(auth_module.MAX_ATTEMPTS)]
+    assert codes == [401] * (auth_module.MAX_ATTEMPTS - 1) + [429]
+
+
 def test_server_errors_do_not_count_as_wrong_passwords(login_client, monkeypatch):
     """後端自己出錯不算打錯密碼：先前真的打錯的次數不變，恢復後正確密碼進得去。"""
     _fail_just_short_of_a_block(login_client, _login)
@@ -239,6 +246,21 @@ def test_database_errors_do_not_count_as_wrong_guest_tokens(login_client, monkey
     assert _read(login_client, guest).status_code == 200
     # 先前真的打錯的次數還在，再錯一次就鎖
     assert _guest_login(login_client, "wrong").status_code == 429
+
+
+def test_token_replaced_by_another_login_says_so(login_client):
+    """別處登入會讓前一個 Token 作廢，要說得出是這個原因；自己登出或亂填的不算。"""
+    first = _login(login_client).json()["token"]
+    second = _login(login_client).json()["token"]
+
+    kicked = _read(login_client, {"X-User-Token": first})
+    assert kicked.status_code == 401
+    assert kicked.json()["code"] == "signed_in_elsewhere"
+
+    login_client.post("/api/auth/logout", headers={"X-User-Token": second})
+    _login(login_client)
+    for token in (second, "made-up"):
+        assert "code" not in _read(login_client, {"X-User-Token": token}).json()
 
 
 def test_requests_without_credentials_never_block_logins(login_client):

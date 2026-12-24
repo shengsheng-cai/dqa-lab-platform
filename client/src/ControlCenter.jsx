@@ -148,6 +148,7 @@ function CenterPanel({ role, activeTab, setActiveTab, selectedDevice, scheduleIn
         <div style={{ display: activeTab === "device" ? "block" : "none", height: "100%" }}>
           <SOPPage
             active={activeTab === "device"}
+            role={role}
             externalDevice={selectedDevice}
             onOpenExecutions={onOpenExecutions}
             onScheduleChanged={onScheduleChanged}
