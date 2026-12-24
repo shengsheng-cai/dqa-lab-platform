@@ -219,6 +219,28 @@ def test_server_errors_do_not_count_as_wrong_passwords(login_client, monkeypatch
     assert _login(login_client).status_code == 200
 
 
+def test_database_errors_do_not_count_as_wrong_guest_tokens(login_client, monkeypatch):
+    """資料庫壞了查不到，不等於 Token 是錯的：要照出錯處理，不說無效，也不累積到封鎖。"""
+    guest = {"X-Demo-Password": _guest_login(login_client).json()["token"]}
+    _fail_just_short_of_a_block(login_client, _guest_login)
+
+    def broken():
+        raise RuntimeError("資料庫連不上")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(auth_module, "SessionLocal", broken)
+        for _ in range(auth_module.MAX_ATTEMPTS):
+            with pytest.raises(RuntimeError):
+                _guest_login(login_client)
+        # 已經登入的人也一樣：回 401 的話，畫面會把他踢出去並說登入已過期
+        with pytest.raises(RuntimeError):
+            _read(login_client, guest)
+
+    assert _read(login_client, guest).status_code == 200
+    # 先前真的打錯的次數還在，再錯一次就鎖
+    assert _guest_login(login_client, "wrong").status_code == 429
+
+
 def test_requests_without_credentials_never_block_logins(login_client):
     """沒帶憑證就打 API 一律 401，打再多次也不影響登入。"""
     codes = {_read(login_client).status_code for _ in range(auth_module.MAX_ATTEMPTS * 2)}

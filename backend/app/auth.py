@@ -611,56 +611,54 @@ def _is_demo_token_active(provided: str) -> bool:
 
     這裡不看使用次數：次數只在登入時算（_use_demo_token）。在這裡也看的話，
     最後一個名額一用掉，所有正在用這個 token 的人會一起被踢出去。
+
+    資料庫出錯時不要接住再回 False：查不到不等於無效，那樣會把還有效的人踢出去，
+    還告訴他登入已過期。讓它照出錯處理（500），即時連線則留到下一輪再查。
     """
-    try:
-        with SessionLocal() as db:
-            t = db.query(DemoToken).filter(
-                DemoToken.token == provided,
-                DemoToken.is_active,
-            ).first()
-            if not t:
-                return False
-            now = datetime.datetime.now(datetime.timezone.utc)
-            if t.expires_at and t.expires_at.replace(tzinfo=datetime.timezone.utc) < now:
-                return False
-            return True
-    except Exception:
-        logger.exception("_is_demo_token_active 驗證失敗")
-        return False
+    with SessionLocal() as db:
+        t = db.query(DemoToken).filter(
+            DemoToken.token == provided,
+            DemoToken.is_active,
+        ).first()
+        if not t:
+            return False
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if t.expires_at and t.expires_at.replace(tzinfo=datetime.timezone.utc) < now:
+            return False
+        return True
 
 
 def _use_demo_token(provided: str) -> bool:
-    """驗證訪客 token 並遞增 use_count（僅在登入時呼叫一次）。"""
-    try:
-        with SessionLocal() as db:
-            # 先驗證 token 是否有效（不遞增 use_count）
-            t = db.query(DemoToken).filter(
+    """驗證訪客 token 並遞增 use_count（僅在登入時呼叫一次）。
+
+    資料庫出錯一樣往外拋，不當成 token 打錯，也就不會記進錯誤次數。
+    """
+    with SessionLocal() as db:
+        # 先驗證 token 是否有效（不遞增 use_count）
+        t = db.query(DemoToken).filter(
+            DemoToken.token == provided,
+            DemoToken.is_active,
+        ).first()
+        if not t:
+            return False
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if t.expires_at and t.expires_at.replace(tzinfo=datetime.timezone.utc) < now:
+            return False
+        if t.max_uses is not None and t.use_count >= t.max_uses:
+            return False
+
+        # SQL-level atomic update，確保 use_count 遞增的原子性
+        updated = (
+            db.query(DemoToken)
+            .filter(
                 DemoToken.token == provided,
                 DemoToken.is_active,
-            ).first()
-            if not t:
-                return False
-            now = datetime.datetime.now(datetime.timezone.utc)
-            if t.expires_at and t.expires_at.replace(tzinfo=datetime.timezone.utc) < now:
-                return False
-            if t.max_uses is not None and t.use_count >= t.max_uses:
-                return False
-
-            # SQL-level atomic update，確保 use_count 遞增的原子性
-            updated = (
-                db.query(DemoToken)
-                .filter(
-                    DemoToken.token == provided,
-                    DemoToken.is_active,
-                    DemoToken.max_uses.is_(None) | (DemoToken.use_count < DemoToken.max_uses)
-                )
-                .update({DemoToken.use_count: DemoToken.use_count + 1}, synchronize_session="fetch")
+                DemoToken.max_uses.is_(None) | (DemoToken.use_count < DemoToken.max_uses)
             )
-            db.commit()
-            return updated > 0
-    except Exception:
-        logger.exception("_use_demo_token 更新失敗")
-        return False
+            .update({DemoToken.use_count: DemoToken.use_count + 1}, synchronize_session="fetch")
+        )
+        db.commit()
+        return updated > 0
 
 
 # ---------- 訪客登入端點 ----------

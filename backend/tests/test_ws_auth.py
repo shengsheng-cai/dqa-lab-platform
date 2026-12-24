@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -59,6 +60,15 @@ def _issue_ticket(client: TestClient) -> str:
     return response.json()["ticket"]
 
 
+def _open_feed(client: TestClient, credential: str):
+    """用訪客通行證換 ticket，接上即時資料。"""
+    response = client.post("/api/auth/ws-ticket", headers={"X-Demo-Password": credential})
+    return client.websocket_connect(
+        "/ws/devices",
+        subprotocols=[ws_module._TICKET_PROTOCOL_PREFIX + response.json()["ticket"]],
+    )
+
+
 def _assert_rejected(client: TestClient, path: str, subprotocols=None):
     with pytest.raises(WebSocketDisconnect) as exc_info:
         with client.websocket_connect(path, subprotocols=subprotocols):
@@ -112,18 +122,9 @@ def test_concurrent_ticket_replay_has_exactly_one_winner():
 
 def test_open_connection_is_cut_after_guest_token_is_disabled(ws_client):
     """不開網頁、自己寫程式接即時資料的人不會再送別的請求，只能由後端切斷。"""
-    def open_feed(credential):
-        response = ws_client.post(
-            "/api/auth/ws-ticket", headers={"X-Demo-Password": credential}
-        )
-        return ws_client.websocket_connect(
-            "/ws/devices",
-            subprotocols=[ws_module._TICKET_PROTOCOL_PREFIX + response.json()["ticket"]],
-        )
-
     with (
-        open_feed(_enter(ws_client, "DISABLED")) as disabled,
-        open_feed(_enter(ws_client, "STAYS001")) as other_guest,
+        _open_feed(ws_client, _enter(ws_client, "DISABLED")) as disabled,
+        _open_feed(ws_client, _enter(ws_client, "STAYS001")) as other_guest,
     ):
         for feed in (disabled, other_guest):
             feed.receive_json()
@@ -142,6 +143,42 @@ def test_open_connection_is_cut_after_guest_token_is_disabled(ws_client):
 
         ws_client.portal.call(ws_module.manager.broadcast, [{"device_id": "CH-02"}])
         assert other_guest.receive_json() == [{"device_id": "CH-02"}]
+
+
+def test_database_error_during_recheck_does_not_cut_guests(ws_client, monkeypatch):
+    """定期檢查剛好碰到資料庫出錯，只代表這次查不到。不能把還有效的訪客全部切斷，恢復後照常檢查。"""
+    with _open_feed(ws_client, _enter(ws_client, "STAYS001")) as feed:
+        feed.receive_json()
+
+        def broken():
+            raise RuntimeError("資料庫連不上")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(auth_module, "SessionLocal", broken)
+            with pytest.raises(RuntimeError):
+                ws_client.portal.call(ws_module.manager.drop_revoked_guests)
+        assert ws_module.manager.count == 1
+
+        ws_client.portal.call(ws_module.manager.broadcast, [{"device_id": "CH-02"}])
+        assert feed.receive_json() == [{"device_id": "CH-02"}]
+
+
+def test_broadcast_loop_survives_a_failed_recheck(ws_client, monkeypatch):
+    """檢查失敗只影響那一輪，廣播迴圈不能跟著停掉，不然所有人的畫面都不再更新。"""
+    recheck = AsyncMock(side_effect=RuntimeError("資料庫連不上"))
+    broadcast = AsyncMock()
+    monkeypatch.setattr(ws_module.manager, "drop_revoked_guests", recheck)
+    monkeypatch.setattr(ws_module.manager, "broadcast", broadcast)
+    # 第一輪檢查失敗、第二輪照常廣播，第三輪結束迴圈
+    monkeypatch.setattr(
+        ws_module.asyncio, "sleep", AsyncMock(side_effect=[None, None, asyncio.CancelledError])
+    )
+    ws_module.manager._connections["一條連線"] = None
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ws_module.broadcast_loop({}))
+    recheck.assert_awaited_once()
+    broadcast.assert_awaited_once()
 
 
 def test_account_whose_role_is_named_guest_still_gets_a_ticket(ws_client):
