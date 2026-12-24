@@ -36,6 +36,10 @@ class WsTicket(NamedTuple):
 _ws_tickets: dict[str, WsTicket] = {}
 
 TOKEN_TTL = 8 * 60 * 60  # 8 小時
+# 一鍵體驗至少要能用 8 小時。發的時候給 24 小時，剩不到 8 小時才換新的，
+# 這樣同一個可以一直重複發，不用每按一次就多一筆。
+GUEST_HINT_MIN_REMAINING = datetime.timedelta(hours=8)
+GUEST_HINT_TTL = datetime.timedelta(hours=24)
 WS_TICKET_TTL_SECONDS = 30
 _WS_TICKET_MAXSIZE = 1000
 
@@ -398,7 +402,10 @@ def delete_user(user_id: int, request: Request, _: None = Depends(require_admin)
 
 @router.get("/api/auth/guest-hint")
 def guest_hint():
-    """供登入頁顯示一鍵體驗按鈕，DEMO_PASSWORD 有設定時生成短效 DB token 回傳（不曝露原始密碼）。"""
+    """供登入頁顯示一鍵體驗按鈕，DEMO_PASSWORD 有設定時回傳至少還能用 8 小時的 DB token（不曝露原始密碼）。
+
+    剩不到 8 小時的只是不再發給新的人，不能刪：先前拿到的人還在用，留到過期才清掉。
+    """
     if not DEMO_PASSWORD:
         return {"token": None}
 
@@ -416,7 +423,7 @@ def guest_hint():
                     DemoToken.label == "auto-hint",
                     DemoToken.is_active,
                     DemoToken.expires_at.is_not(None),
-                    DemoToken.expires_at >= now,
+                    DemoToken.expires_at >= now + GUEST_HINT_MIN_REMAINING,
                     DemoToken.max_uses.is_(None),
                 )
                 .order_by(DemoToken.created_at.desc())
@@ -433,7 +440,7 @@ def guest_hint():
                     db.add(DemoToken(
                         token=token_str,
                         label="auto-hint",
-                        expires_at=now + datetime.timedelta(hours=1),
+                        expires_at=now + GUEST_HINT_TTL,
                     ))
                     db.commit()
                 return {"token": token_str}

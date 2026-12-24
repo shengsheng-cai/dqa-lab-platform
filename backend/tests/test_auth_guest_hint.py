@@ -73,7 +73,7 @@ def test_guest_hint_reuses_active_auto_token_and_only_removes_expired_auto_token
             DemoToken(
                 token="ACTIVE01",
                 label="auto-hint",
-                expires_at=now + datetime.timedelta(minutes=30),
+                expires_at=now + datetime.timedelta(hours=9),
             ),
             DemoToken(
                 token="EXPIRED1",
@@ -103,6 +103,32 @@ def test_guest_hint_reuses_active_auto_token_and_only_removes_expired_auto_token
 
     repeated_response = client.get("/api/auth/guest-hint")
     assert repeated_response.json()["token"] == "ACTIVE01"
+    with Session() as db:
+        assert db.query(DemoToken).count() == 2
+
+
+def _hint(client):
+    response = client.get("/api/auth/guest-hint")
+    assert response.status_code == 200
+    return response.json()["token"]
+
+
+def test_one_click_guest_gets_at_least_eight_hours(guest_app):
+    """庫裡只剩一個快到期的時候，拿到的仍要夠用 8 小時，而且不會每按一次就多一筆。"""
+    client, Session = guest_app
+    _add_token(
+        Session, label="auto-hint", expires_at=_now_utc_naive() + datetime.timedelta(minutes=2)
+    )
+
+    token = _hint(client)
+
+    with Session() as db:
+        rows = {row.token: row.expires_at for row in db.query(DemoToken).all()}
+    assert rows[token] - _now_utc_naive() >= datetime.timedelta(hours=8)
+    # 快到期的那個還有人在用，換新的時候不能順便刪掉它
+    assert set(rows) == {"LIMITED1", token}
+
+    assert [_hint(client) for _ in range(3)] == [token] * 3
     with Session() as db:
         assert db.query(DemoToken).count() == 2
 

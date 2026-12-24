@@ -18,6 +18,10 @@ function getCurrentRole() {
   return localStorage.getItem("user_role") || "guest";
 }
 
+async function fetchGuestHint() {
+  const res = await fetch(`${API_BASE}/api/auth/guest-hint`);
+  return (await res.json()).token;
+}
 
 function LoginPage({ onLogin }) {
   const [mode, setMode] = useState("user");
@@ -27,16 +31,15 @@ function LoginPage({ onLogin }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [backendOffline, setBackendOffline] = useState(false);
-  const [demoHint, setDemoHint] = useState(null);
+  const [oneClickAvailable, setOneClickAvailable] = useState(false);
   // 缺欄位時要把焦點送回那一欄，不能只是靜靜地不做事
   const usernameRef = useRef(null);
   const passwordRef = useRef(null);
   const tokenRef = useRef(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/auth/guest-hint`)
-      .then((r) => r.json())
-      .then((d) => { if (d.token) setDemoHint(d.token); })
+    fetchGuestHint()
+      .then((token) => setOneClickAvailable(Boolean(token)))
       .catch(() => {});
   }, []);
 
@@ -76,17 +79,16 @@ function LoginPage({ onLogin }) {
     }
   };
 
-  const handleDemoLogin = async (tokenOverride = null) => {
-    const token = tokenOverride ?? pwdInput;
-    if (!token.trim()) {
-      setError("請輸入訪客 Token");
-      tokenRef.current?.focus();
-      return;
-    }
+  const enterAsGuest = async (getToken) => {
     setLoading(true);
     setError("");
     setBackendOffline(false);
     try {
+      const token = await getToken();
+      if (!token) {
+        setError("一鍵體驗目前無法使用，請稍後再試");
+        return;
+      }
       const res = await fetch(`${API_BASE}/api/auth/demo-login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -116,6 +118,20 @@ function LoginPage({ onLogin }) {
       setLoading(false);
     }
   };
+
+  const handleDemoLogin = () => {
+    // 送出中按鈕會停用，但在 Token 欄按 Enter 不經過按鈕，要另外擋
+    if (loading) return;
+    if (!pwdInput.trim()) {
+      setError("請輸入訪客 Token");
+      tokenRef.current?.focus();
+      return;
+    }
+    enterAsGuest(() => pwdInput);
+  };
+
+  // 按下去才拿 Token，不用開頁時那一個：登入頁開著放久了，那個可能已經快到期或失效
+  const handleOneClickLogin = () => enterAsGuest(fetchGuestHint);
 
   return (
     <div
@@ -314,21 +330,22 @@ function LoginPage({ onLogin }) {
                   gap: 8,
                 }}
               >
-                {demoHint && (
+                {oneClickAvailable && (
                   <button
-                    onClick={() => handleDemoLogin(demoHint)}
+                    onClick={handleOneClickLogin}
+                    disabled={loading}
                     style={{
                       padding: "10px",
                       borderRadius: 6,
-                      background: "#1f6feb",
-                      color: "#fff",
+                      background: loading ? "#21262d" : "#1f6feb",
+                      color: loading ? "#484f58" : "#fff",
                       border: "none",
-                      cursor: "pointer",
+                      cursor: loading ? "not-allowed" : "pointer",
                       fontWeight: 700,
                       fontSize: 14,
                     }}
                   >
-                    🚀 一鍵訪客體驗
+                    {loading ? "驗證中..." : "🚀 一鍵訪客體驗"}
                   </button>
                 )}
                 <input
@@ -351,7 +368,7 @@ function LoginPage({ onLogin }) {
                   }}
                 />
                 <button
-                  onClick={() => handleDemoLogin()}
+                  onClick={handleDemoLogin}
                   disabled={loading}
                   style={{
                     padding: "10px",
