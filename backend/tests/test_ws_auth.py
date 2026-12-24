@@ -17,7 +17,7 @@ from app.models import DemoToken, User
 @pytest.fixture()
 def ws_client(patched_session, monkeypatch):
     """掛真實 auth middleware 的 TestClient；DB 走 in-memory，不碰開發用的 aicm.db。"""
-    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", "test-master-key")
+    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", "test-signing-key")
     monkeypatch.setattr(ws_module, "build_device_list", lambda _: [{"device_id": "CH-01"}])
     auth_module._fail_tracker.clear()
     auth_module._ws_tickets.clear()
@@ -39,10 +39,20 @@ def ws_client(patched_session, monkeypatch):
     ws_module.manager._connections.clear()
 
 
+def _enter(client: TestClient, token: str) -> str:
+    """建一張訪客 Token 並用它登入，拿回之後要帶的通行證。"""
+    with client.db_session() as db:
+        db.add(DemoToken(token=token))
+        db.commit()
+    response = client.post("/api/auth/demo-login", json={"token": token})
+    assert response.status_code == 200
+    return response.json()["token"]
+
+
 def _issue_ticket(client: TestClient) -> str:
     response = client.post(
         "/api/auth/ws-ticket",
-        headers={"X-Demo-Password": "test-master-key"},
+        headers={"X-Demo-Password": _enter(client, "GUEST001")},
     )
     assert response.status_code == 200
     assert response.json()["expires_in"] == auth_module.WS_TICKET_TTL_SECONDS
@@ -102,10 +112,6 @@ def test_concurrent_ticket_replay_has_exactly_one_winner():
 
 def test_open_connection_is_cut_after_guest_token_is_disabled(ws_client):
     """不開網頁、自己寫程式接即時資料的人不會再送別的請求，只能由後端切斷。"""
-    with ws_client.db_session() as db:
-        db.add_all([DemoToken(token="DISABLED"), DemoToken(token="STAYS001")])
-        db.commit()
-
     def open_feed(credential):
         response = ws_client.post(
             "/api/auth/ws-ticket", headers={"X-Demo-Password": credential}
@@ -115,20 +121,15 @@ def test_open_connection_is_cut_after_guest_token_is_disabled(ws_client):
             subprotocols=[ws_module._TICKET_PROTOCOL_PREFIX + response.json()["ticket"]],
         )
 
-    def enter(token):
-        return ws_client.post("/api/auth/demo-login", json={"token": token}).json()["token"]
-
     with (
-        open_feed(enter("DISABLED")) as disabled,
-        open_feed(enter("STAYS001")) as other_guest,
-        open_feed("test-master-key") as master,
+        open_feed(_enter(ws_client, "DISABLED")) as disabled,
+        open_feed(_enter(ws_client, "STAYS001")) as other_guest,
     ):
-        feeds = (disabled, other_guest, master)
-        for feed in feeds:
+        for feed in (disabled, other_guest):
             feed.receive_json()
 
         ws_client.portal.call(ws_module.manager.drop_revoked_guests)
-        assert ws_module.manager.count == 3
+        assert ws_module.manager.count == 2
 
         with ws_client.db_session() as db:
             db.query(DemoToken).filter(DemoToken.token == "DISABLED").one().is_active = False
@@ -140,8 +141,7 @@ def test_open_connection_is_cut_after_guest_token_is_disabled(ws_client):
         assert exc_info.value.code == 4001
 
         ws_client.portal.call(ws_module.manager.broadcast, [{"device_id": "CH-02"}])
-        for feed in (other_guest, master):
-            assert feed.receive_json() == [{"device_id": "CH-02"}]
+        assert other_guest.receive_json() == [{"device_id": "CH-02"}]
 
 
 def test_account_whose_role_is_named_guest_still_gets_a_ticket(ws_client):

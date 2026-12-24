@@ -30,7 +30,7 @@ DIST_DIR="$ROOT_DIR/client/dist-e2e"
 # 後端 main.py 讀 backend/.env 時不會覆蓋已存在的環境變數，
 # 所以這裡設的值一定贏過 .env 裡的真密碼。
 export ADMIN_PASSWORD="e2e-admin-pw"
-export DEMO_PASSWORD="e2e-guest-pw"
+export DEMO_PASSWORD="e2e-signing-key"
 export STATIC_DIR="$DIST_DIR"
 export ENVIRONMENT="e2e"
 # 給假 key 讓前端 AI 介面照常顯示；AI 測試會在瀏覽器端攔截請求，
@@ -116,7 +116,6 @@ echo ""
 set +e
 E2E_BASE_URL="http://127.0.0.1:${PORT}" \
 E2E_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-E2E_DEMO_PASSWORD="$DEMO_PASSWORD" \
 "$E2E_DIR/node_modules/.bin/playwright" test --config "$E2E_DIR/playwright.config.js" "$@"
 TEST_EXIT=$?
 set -e

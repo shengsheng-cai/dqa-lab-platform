@@ -17,10 +17,10 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import app.auth as auth_module
-from app.models import User
+from app.models import DemoToken, User
 
 PASSWORD = "correct-horse"
-GUEST_TOKEN = "test-master-key"
+GUEST_TOKEN = "GUEST001"
 
 # 正式環境的雜湊成本是 12，算一次要 0.2 秒，而這個檔案會驗二十幾次密碼。成本記在
 # 雜湊字串本身，所以調低它不會繞過任何東西：真的端點、真的 verify_password、真的
@@ -31,7 +31,7 @@ _STORED_HASH = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode
 @pytest.fixture()
 def login_client(patched_session, monkeypatch):
     """掛真的登入端點與 auth middleware，DB 走 in-memory。"""
-    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", GUEST_TOKEN)
+    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", "test-signing-key")
     auth_module._fail_tracker.clear()
 
     with patched_session("app.auth") as Session:
@@ -45,6 +45,7 @@ def login_client(patched_session, monkeypatch):
                     role="admin",
                 )
             )
+            db.add(DemoToken(token=GUEST_TOKEN))
             db.commit()
 
         app = FastAPI()

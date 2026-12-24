@@ -51,7 +51,7 @@ test.beforeAll(resetBackend);   // 少了這行，這個檔案會跑在上一個
 - **測試環境和開發環境完全分開**：port 8100、資料庫 `/tmp/dqa-e2e.db`、假帳密。前端 build 到 `client/dist-e2e`，**不要改用 `client/dist`**——那個會被 `make dev` 蓋成 HF 預覽版，測試會安靜地連到別的後端
 - **殺程序一定要加 `lsof -sTCP:LISTEN`**。不加會連「連到這個 port 的客戶端」一起列出來，包括 Playwright 自己，結果測試把自己殺掉
 - **登入連錯 5 次，那個 IP 會有 10 分鐘不能登入**（記憶體計數，管理員與訪客分開算）。寫負向測試時小心，每個測試檔重開後端剛好會清掉
-- **訪客相關測試**要設 `DEMO_PASSWORD`，沒設後端會直接放行、測起來是假的。`loginAsGuest` 拿這個 master key 直接進，不用先開訪客 token
+- **訪客相關測試**要設 `DEMO_PASSWORD`，沒設後端會直接放行、測起來是假的。它只是簽章密鑰、不能登入；`loginAsGuest` 沒給 Token 就按一鍵訪客體驗，不用先開
 - **Toast 和 Modal 都有 ✕ 關閉鈕**，用 `getByRole('button',{name:'✕'})` 會 strict-mode 撞名（畫面上同時有兩顆）。要關某個 modal，就把定位 scope 在那個 modal 裡（toast 不在 modal 的 DOM 子樹），別在整頁找 ✕。
 - **彈出視窗一律用 `getByRole('dialog', { name: '標題' })` 定位**：視窗都經過 `components/ModalFrame.jsx`，標題就是它的 accessible name。唯一的例外是 SOP 的「🚀 確認啟動」（`SafetyChecklist.jsx`）——它的遮罩長在面板裡不是蓋滿整頁，沒有 dialog 角色，只接了共用的 Esc。**不要再用「把定位 scope 在含某個獨有文字的容器裡」那種綁 DOM 巢狀的寫法**——前端多包一層 div 就會定到別的節點
 - **`focus()` 只證明「這是按鈕、Enter 有反應」，不證明「Tab 走得到」**。用程式指定焦點會跳過

@@ -12,11 +12,13 @@ import app.auth as auth_module
 from app.models import DemoToken
 from app.utils import _now_utc_naive
 
+SIGNING_KEY = "test-signing-key"
+
 
 @pytest.fixture()
 def guest_app(patched_session, monkeypatch):
     """以真實 auth middleware 驗證一鍵登入後的後續 API 請求。"""
-    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", "test-master-key")
+    monkeypatch.setattr(auth_module, "DEMO_PASSWORD", SIGNING_KEY)
     auth_module._fail_tracker.clear()
 
     with patched_session("app.auth") as Session:
@@ -203,6 +205,16 @@ def test_token_itself_opens_nothing_without_logging_in(guest_app):
     _enter(client)  # 唯一的名額用掉了
     assert _read(client, "LIMITED1") == 401
     assert _ws_ticket(client, "LIMITED1") == 401
+
+
+def test_signing_key_is_not_a_login(guest_app):
+    """DEMO_PASSWORD 只用來簽通行證。以前它本身就能登入，沒有期限、不能停用，還能在標頭裡一直猜。"""
+    client, _ = guest_app
+
+    response = client.post("/api/auth/demo-login", json={"token": SIGNING_KEY})
+    assert response.status_code == 401
+    assert _read(client, SIGNING_KEY) == 401
+    assert _ws_ticket(client, SIGNING_KEY) == 401
 
 
 def test_forged_or_transplanted_pass_is_rejected(guest_app):

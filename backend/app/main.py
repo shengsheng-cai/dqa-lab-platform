@@ -294,7 +294,7 @@ def _custom_openapi():
             "type": "apiKey",
             "in": "header",
             "name": "X-Demo-Password",
-            "description": "訪客通行證（POST /api/auth/demo-login 取得），或 DEMO_PASSWORD 環境變數",
+            "description": "訪客通行證（POST /api/auth/demo-login 取得）",
         },
     }
     for path_item in schema.get("paths", {}).values():

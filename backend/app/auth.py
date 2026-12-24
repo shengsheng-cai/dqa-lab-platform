@@ -20,6 +20,7 @@ from .audit_log import log_audit
 
 logger = logging.getLogger("auth")
 
+# 只拿來簽訪客通行證，不能用來登入
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "")
 
 _fail_tracker: dict = {}
@@ -423,7 +424,7 @@ def delete_user(user_id: int, request: Request, _: None = Depends(require_admin)
 
 @router.get("/api/auth/guest-hint")
 def guest_hint():
-    """供登入頁顯示一鍵體驗按鈕，DEMO_PASSWORD 有設定時回傳至少還能用 8 小時的 DB token（不曝露原始密碼）。
+    """供登入頁顯示一鍵體驗按鈕，DEMO_PASSWORD 有設定時回傳至少還能用 8 小時的 DB token。
 
     剩不到 8 小時的只是不再發給新的人，不能刪：先前拿到的人還在用，留到過期才清掉。
     """
@@ -579,8 +580,8 @@ def toggle_demo_token(token_id: int, request: Request, _: None = Depends(require
 
 @lru_cache(maxsize=1)
 def _guest_pass_key(demo_password: str) -> bytes:
-    # 刻意算得慢：拿到通行證的人可以離線一個一個猜 DEMO_PASSWORD，這讓每猜一次都要付代價。
-    # 後端自己只算一次就記住。
+    # 刻意算得慢：拿到通行證的人可以離線一個一個猜 DEMO_PASSWORD，猜中就能自己造通行證，
+    # 這讓每猜一次都要付代價。後端自己只算一次就記住。
     return hashlib.pbkdf2_hmac("sha256", demo_password.encode(), b"dqa-guest-pass", 600_000)
 
 
@@ -595,9 +596,7 @@ def _issue_guest_pass(token: str) -> str:
 
 
 def is_guest_credential_valid(credential: str) -> bool:
-    """登入後的訪客現在還能不能用：DEMO_PASSWORD，或 token 仍有效的通行證。"""
-    if DEMO_PASSWORD and credential == DEMO_PASSWORD:
-        return True
+    """登入後的訪客現在還能不能用：通行證是後端簽的，而且 token 仍有效。"""
     token, separator, _ = credential.rpartition(".")
     # 用 bytes 比對：標頭可能帶非 ASCII 字元，compare_digest 對那種字串會直接拋例外
     if not separator or not hmac.compare_digest(
@@ -676,7 +675,7 @@ class DemoLoginResponse(BaseModel):
 
 @router.post("/api/auth/demo-login", response_model=DemoLoginResponse)
 def demo_login(body: DemoLoginRequest, request: Request):
-    # 這裡驗完才記次數，跟管理員登入不同：猜中也只有訪客身分，一鍵體驗本來就進得來
+    # 這裡驗完才記次數，跟管理員登入不同：Token 是隨機 8 碼，同時多送幾次也猜不到
     with _fail_tracker_lock:
         tracker = _get_tracker(f"demo-login:{request.client.host}")
     now = time.time()
@@ -687,14 +686,9 @@ def demo_login(body: DemoLoginRequest, request: Request):
             status_code=429, content={"detail": f"太多次錯誤，請 {remaining} 秒後再試"}
         )
 
-    credential = None
-    if DEMO_PASSWORD and body.token == DEMO_PASSWORD:
-        credential = body.token
-    elif _use_demo_token(body.token):
-        credential = _issue_guest_pass(body.token)
-    if credential:
+    if _use_demo_token(body.token):
         tracker["count"] = 0
-        return DemoLoginResponse(token=credential)
+        return DemoLoginResponse(token=_issue_guest_pass(body.token))
 
     tracker["count"] += 1
     if tracker["count"] >= MAX_ATTEMPTS:
@@ -744,7 +738,7 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     # 方式二：X-Demo-Password（訪客模式）
-    # 登入時發的通行證，或環境變數 DEMO_PASSWORD（master key）；token 本身不算
+    # 只認登入時發的通行證；token 本身不算
     if demo_token:
         if is_guest_credential_valid(demo_token):
             request.state.user_role = "guest"
