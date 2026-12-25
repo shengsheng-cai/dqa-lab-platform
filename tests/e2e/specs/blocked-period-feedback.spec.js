@@ -1,0 +1,141 @@
+import { test, expect } from "@playwright/test";
+import { resetBackend } from "../helpers/backend.js";
+import { loginAsAdmin } from "../helpers/login.js";
+import { addBlockedPeriod, BLOCKED_PERIODS_MODAL } from "../helpers/blocked-periods.js";
+
+test.beforeAll(resetBackend);
+
+// 不可用時段會擋住排程與現場啟動，所以這個視窗講錯話的代價是真的：
+// 讀不到卻說「目前無不可用時段」，會讓人以為設備都能用；存成功卻又說「操作失敗」，
+// 會讓人再送一次，變成兩筆。
+
+const SEEDED_REASON = "冷凍壓縮機例行保養（每年一次）";
+const LIST_PATH = "**/api/device-blocked-periods";
+const EMPTY_TEXT = "目前無不可用時段";
+const STALE_TEXT = "以下為上次讀到的資料";
+
+const modal = (page) => page.getByRole("dialog", { name: BLOCKED_PERIODS_MODAL });
+const rowOf = (page, reason) => modal(page).getByRole("row").filter({ hasText: reason });
+
+/** 只讓「讀清單」失敗，新增走同一個網址，照樣送到後端。 */
+const breakListReads = (page) => page.route(LIST_PATH, (route) =>
+  (route.request().method() === "GET" ? route.abort() : route.continue()));
+
+/** 讓讀清單恢復正常，再按重試。 */
+async function restoreReadsAndRetry(page) {
+  await page.unroute(LIST_PATH);
+  await modal(page).getByRole("button", { name: "重試" }).click();
+}
+
+/**
+ * 畫面上現在沒有這句話。只看當下、不重試：提示幾秒後會自己消失，
+ * 用 toHaveCount(0) 會等到它消失才過，等於什麼都沒驗。
+ */
+const expectNotSaid = async (page, text) => expect(await page.getByText(text).count(), text).toBe(0);
+
+test.beforeEach(async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.getByRole("button", { name: /^排程/ }).click();
+  await expect(page.getByRole("button", { name: "+ 不可用時段" })).toBeVisible();
+});
+
+const openModal = (page) => page.getByRole("button", { name: "+ 不可用時段" }).click();
+
+test("讀不到清單時說讀取失敗，按重試就讀得回來", async ({ page }) => {
+  await breakListReads(page);
+  await openModal(page);
+
+  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
+  await expect(modal(page).getByText(EMPTY_TEXT)).toBeHidden();
+
+  await restoreReadsAndRetry(page);
+
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(modal(page).getByText("連不到伺服器")).toBeHidden();
+});
+
+test("新增成功但重新讀取失敗時，只說已新增，清單標明是上次讀到的", async ({ page }) => {
+  const reason = "E2E 新增後讀不到";
+  await openModal(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+
+  await breakListReads(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+  await expectNotSaid(page, "操作失敗");
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+
+  // 真的存進去了，而且只有一筆
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, reason)).toHaveCount(1);
+  await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
+});
+
+test("刪除成功但重新讀取失敗時，只說已刪除，不再說刪除失敗", async ({ page }) => {
+  const reason = "E2E 刪除後讀不到";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+  await rowOf(page, reason).getByRole("button", { name: "刪除" }).click();
+
+  await breakListReads(page);
+  await page.getByRole("dialog", { name: "刪除不可用時段" })
+    .getByRole("button", { name: "刪除", exact: true }).click();
+
+  await expect(page.getByText("已刪除")).toBeVisible();
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+  await expectNotSaid(page, "刪除失敗");
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(0);
+});
+
+test("把原因刪光再儲存，原因真的清掉", async ({ page }) => {
+  const reason = "E2E 待清空的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-04", reason });
+
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await page.getByPlaceholder("e.g. 年度校正").fill("");
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+  await expect(page.getByText("已更新")).toBeVisible();
+
+  // 只看原因那一格：設備與時間沒有被一起動到，才認得出是同一列
+  const row = rowOf(page, "CH-04");
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+});
+
+// 打開視窗後第一次讀取很慢，這段時間還是可以新增。新增完會再讀一次，
+// 第一次的結果這時才回來就已經過期，不管成功或失敗都不能動到畫面。
+for (const { name, respond } of [
+  { name: "失敗", respond: (route) => route.abort() },
+  { name: "舊清單", respond: (route) => route.fulfill({ json: [] }) },
+]) {
+  test(`第一次讀取晚回來的${name}，不會蓋掉新增後的清單`, async ({ page }) => {
+    const reason = `E2E 晚到的${name}`;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let markLateDone;
+    const lateDone = new Promise((resolve) => { markLateDone = resolve; });
+    // times: 1 只扣住第一次讀取，之後的新增與重新讀取都照常
+    await page.route(LIST_PATH, async (route) => {
+      await gate;
+      await respond(route);
+      markLateDone();
+    }, { times: 1 });
+
+    await openModal(page);
+    await addBlockedPeriod(page, { device: "CH-05", reason });
+    await expect(rowOf(page, reason)).toBeVisible();
+
+    release();
+    await lateDone;
+    // 等畫面有機會被蓋掉再檢查，馬上看的話改壞了也會綠
+    await page.waitForTimeout(300);
+
+    await expect(rowOf(page, reason)).toBeVisible();
+    await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
+  });
+}

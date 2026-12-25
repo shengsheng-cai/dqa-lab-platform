@@ -1,16 +1,18 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import api from "../../api";
 import { useToast } from "../useToast";
 import { DEVICE_IDS } from "../../constants";
 import DateTimePicker from "./DateTimePicker";
 import ScheduleModalShell from "./ScheduleModalShell";
 import ConfirmModal from "../ConfirmModal";
+import { ListState, StaleBanner } from "../ListState";
 import {
   fmtDt, toLocalInput,
   inputStyle, labelStyle, primaryBtn, cancelBtn,
 } from "./scheduleUtils";
 import { C } from "../../styles/theme";
 import { btnRowDanger, btnRowAction, rowActions } from "../../styles/common";
+import { describeLoadError } from "../../utils/loadError";
 
 const EMPTY_FORM = { device_id: DEVICE_IDS[0], start_time: "", end_time: "", reason: "" };
 
@@ -18,6 +20,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
   const { showToast } = useToast();
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -25,14 +28,24 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
   const [error, setError] = useState("");
   const [deletingId, setDeletingId] = useState(null);
   const [confirmTarget, setConfirmTarget] = useState(null);
+  const latestFetch = useRef(0);
 
+  // 讀取失敗在這裡就處理完，不往外拋：存檔與刪除成功後都會重抓一次，
+  // 拋出去的話會被當成那次存檔或刪除失敗，讓人再送一次。
+  // 只認最後一次讀取：前一次比較慢、晚回來的話，不管成功或失敗都已經過期。
   async function fetchList() {
+    const current = ++latestFetch.current;
+    const isStale = () => current !== latestFetch.current;
     setLoading(true);
     try {
       const res = await api.get("/api/device-blocked-periods");
+      if (isStale()) return;
       setList(res.data);
+      setLoadError("");
+    } catch (e) {
+      if (!isStale()) setLoadError(describeLoadError(e));
     } finally {
-      setLoading(false);
+      if (!isStale()) setLoading(false);
     }
   }
 
@@ -81,7 +94,8 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
         device_id: form.device_id,
         start_time: new Date(form.start_time).toISOString(),
         end_time: new Date(form.end_time).toISOString(),
-        reason: form.reason.trim() || null,
+        // 清空要送空字串：後端把 null 當成「這欄不要動」
+        reason: form.reason.trim(),
       };
       if (editingId !== null) {
         await api.patch(`/api/device-blocked-periods/${editingId}`, payload);
@@ -130,10 +144,10 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
           </div>
 
           {loading || list.length === 0 ? (
-            <div style={{ color: C.textMuted, fontSize: 13, textAlign: "center", padding: 20 }}>
-              {loading ? "載入中..." : "目前無不可用時段"}
-            </div>
+            <ListState loading={loading} error={loadError} empty="目前無不可用時段" onRetry={fetchList} />
           ) : (
+            <>
+            {loadError && <StaleBanner error={loadError} onRetry={fetchList} />}
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ color: C.textMuted, borderBottom: `1px solid ${C.border}` }}>
@@ -164,6 +178,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
                 ))}
               </tbody>
             </table>
+            </>
           )}
 
           {showForm && (
