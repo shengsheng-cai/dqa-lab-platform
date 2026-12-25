@@ -975,7 +975,8 @@ function DamagedList() {
 const batchInputStyle = { width: 80, padding: "5px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontSize: 13, textAlign: "center" };
 const batchSelectStyle = { padding: "5px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontSize: 13, width: "100%" };
 
-function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
+/** rows 一定要給整批：篩選（isShown）只決定看得到哪幾列，編輯與儲存都以整批為準，不然被篩掉的變更會漏存。 */
+function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
   const { showToast } = useToast();
   const [editMode, setEditMode] = useState(false);
   const [drafts, setDrafts] = useState({});
@@ -1094,7 +1095,7 @@ function BatchTable({ rows, setLogs, allFixtures, onChanged }) {
             </tr>
           </thead>
           <tbody>
-            {rows.filter((r) => !deleted.has(r.id)).map((log) => {
+            {rows.filter((r) => isShown(r) && !deleted.has(r.id)).map((log) => {
               const draftVal = drafts[log.id];
               const isInvalid = editMode && !isNonnegativeInteger(draftVal);
               const diff = editMode ? (Number(draftVal) - log.previous_quantity) : log.difference;
@@ -1214,6 +1215,11 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
   }, {});
   const batchKeys = Object.keys(batches).sort((a, b) => b.localeCompare(a));
 
+  const keyword = filterFixture.toLowerCase();
+  const matchesFilter = (l) =>
+    l.fixture_interface.toLowerCase().includes(keyword) ||
+    l.fixture_form_factor.toLowerCase().includes(keyword);
+
   return (
     <div style={{ background: C.surface, borderRadius: 8, overflow: "hidden", border: `1px solid ${C.surfaceHover}` }}>
       <div style={{ padding: "10px 12px", borderBottom: `1px solid ${C.surfaceHover}`, display: "flex", gap: 8, alignItems: "center" }}>
@@ -1233,19 +1239,15 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
           onRetry={fetchLogs}
         />
       ) : batchKeys.map((key, i) => {
-        const rows = batches[key].filter((l) =>
-          !filterFixture ||
-          l.fixture_interface.toLowerCase().includes(filterFixture.toLowerCase()) ||
-          l.fixture_form_factor.toLowerCase().includes(filterFixture.toLowerCase())
-        );
-        if (rows.length === 0) return null;
         const allBatchRows = batches[key];
-        const diffCount = rows.filter((l) => l.difference !== 0).length;
+        const shownRows = allBatchRows.filter(matchesFilter);
+        const diffCount = shownRows.filter((l) => l.difference !== 0).length;
         const isOpen = expandedBatch === key;
         const isDeleting = deletingBatch === key;
         const batchTime = formatLocal(key, "datetime");
         return (
-          <div key={key} style={{ borderBottom: `1px solid ${C.surfaceHover}` }}>
+          // 整批都不符合篩選時只藏起來、不移除：移除的話，編輯到一半的內容會跟著不見
+          <div key={key} style={{ display: shownRows.length === 0 ? "none" : "block", borderBottom: `1px solid ${C.surfaceHover}` }}>
             {/* 這一列裡已經有「刪除此批次」按鈕，按鈕不能包按鈕，所以整列不能改成按鈕 */}
             <div
               // eslint-disable-next-line no-restricted-syntax -- 整列可點是滑鼠的便利，鍵盤入口是批次時間那顆按鈕
@@ -1260,7 +1262,7 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
               >
                 {i === 0 ? "最新　" : ""}{batchTime}
               </button>
-              <span style={{ fontSize: 11, color: C.textMuted }}>{rows.length} 筆</span>
+              <span style={{ fontSize: 11, color: C.textMuted }}>{shownRows.length} 筆</span>
               {diffCount > 0 && <span style={{ fontSize: 11, color: C.error, fontWeight: 600 }}>差異 {diffCount} 筆</span>}
               <button
                 onClick={(e) => handleDeleteBatch(e, key, allBatchRows)}
@@ -1276,7 +1278,7 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
               <span style={{ color: C.textMuted, fontSize: 12 }}>{isOpen ? "▲" : "▼"}</span>
             </div>
             <div id={`stocktake-batch-${i}`}>
-              {isOpen && <BatchTable rows={rows} setLogs={setLogs} allFixtures={allFixtures} onChanged={onChanged} />}
+              {isOpen && <BatchTable rows={allBatchRows} isShown={matchesFilter} setLogs={setLogs} allFixtures={allFixtures} onChanged={onChanged} />}
             </div>
           </div>
         );
