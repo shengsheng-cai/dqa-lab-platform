@@ -273,6 +273,53 @@ def test_schedule_confirm_rejects_reservation_over_stock(schedule_client):
         assert [loan.quantity for loan in reserved] == [2], "先確認的排程應保留 2 件預約"
 
 
+def _mark_deleted(Session, fixture_id: int) -> None:
+    with Session() as db:
+        db.get(Fixture, fixture_id).is_active = False
+        db.commit()
+
+
+def test_schedule_confirm_rejects_deleted_fixture(schedule_client):
+    """治具刪除後資料列和數量都還在，只看數量會照樣預約成功，到現場才發現沒有這個治具。"""
+    client, Session = schedule_client
+    kept, gone = _seed_fixture(Session), _seed_fixture(Session)
+    schedule_id = _apply_schedule(client, gone, 1)
+    with Session() as db:
+        db.add(ScheduleFixture(schedule_id=schedule_id, fixture_id=kept, quantity=1))
+        db.commit()
+    _mark_deleted(Session, gone)
+
+    resp = _confirm_schedule(client, schedule_id, "CH-01")
+
+    assert resp.status_code == 404, resp.text
+    assert "USB — Desktop 已經被刪除" in resp.json()["detail"]
+    with Session() as db:
+        schedule = db.get(Schedule, schedule_id)
+        assert schedule.status == ScheduleStatus.PENDING
+        assert schedule.device_id is None
+        assert db.query(FixtureLoan).count() == 0
+
+    # 確認不了的排程還是要能取消，不然就卡在待審核
+    resp = client.patch(f"/api/schedules/{schedule_id}", json={"status": ScheduleStatus.CANCELLED.value})
+    assert resp.status_code == 200, resp.text
+
+
+def test_loan_rejects_deleted_fixture(admin_client):
+    """手動借出跟排程確認共用同一道檢查，已刪除的治具同樣借不出去。"""
+    client, Session = admin_client
+    fixture_id = _seed_fixture(Session)
+    _mark_deleted(Session, fixture_id)
+
+    resp = client.post("/api/fixtures/loans", json={
+        "fixture_id": fixture_id, "borrower_name": "測試人員", "quantity": 1,
+    })
+
+    assert resp.status_code == 404, resp.text
+    assert "USB — Desktop 已經被刪除" in resp.json()["detail"]
+    with Session() as db:
+        assert db.query(FixtureLoan).count() == 0
+
+
 def test_double_return_is_rejected(admin_client):
     """同一筆借出不得重複歸還。"""
     client, Session = admin_client

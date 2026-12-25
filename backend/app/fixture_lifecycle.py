@@ -114,7 +114,7 @@ def fetch_fixtures_map(db, fixture_ids) -> dict[int, Fixture]:
 
 
 def assert_stock_available(db, needed: dict[int, int]) -> None:
-    """HTTP route guard：確認每支治具都借得夠，不足時中止整筆操作。"""
+    """HTTP route guard：確認每支治具都還在、也借得夠，有一支不行就中止整筆操作。"""
     if not needed:
         return
     loan_map = build_loan_qty_map(db, list(needed))
@@ -125,6 +125,7 @@ def assert_stock_available(db, needed: dict[int, int]) -> None:
         fixture = fixtures.get(fixture_id)
         if fixture is None:
             raise HTTPException(status_code=404, detail=f"治具不存在（#{fixture_id}）")
+        _assert_fixture_not_deleted(fixture)
         available = stock_counts(fixture, loan_map).available
         if available < quantity:
             raise HTTPException(
@@ -160,14 +161,15 @@ def _fixture_name(fixture: Fixture) -> str:
 
 
 def _assert_fixture_not_deleted(fixture: Fixture) -> None:
-    """HTTP route guard：已刪除的治具不收盤點，也不收舊盤點的更正。
+    """HTTP route guard：已刪除的治具不能再盤點、更正舊盤點、借出或預約。
 
-    治具刪除後資料列還在，只是清單上看不到；照樣存的話，改到的是沒有人看得到的庫存。
+    治具刪除後資料列和數量都還在，只是清單上看不到；照樣存的話，改到的是沒有人看得到的庫存，
+    或是預約到現場已經沒有的治具。
     """
     if not fixture.is_active:
         raise HTTPException(
             status_code=404,
-            detail=f"{_fixture_name(fixture)} 已經被刪除，不能再盤點或修改盤點數量",
+            detail=f"{_fixture_name(fixture)} 已經被刪除，不能再盤點、改盤點數量、借出或預約",
         )
 
 

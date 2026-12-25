@@ -1,6 +1,6 @@
 """
 T-15: fixtures API 補充測試
-- delete_fixture：有 reserved/loaned 借用、或還有待到貨的採購單時不可刪除
+- delete_fixture：有 reserved/loaned 借用、待到貨的採購單、或待審核的排程要用時不可刪除
 - update_inventory：負數盤點擋下、歸零合法；有借出或預約在外時不收盤點
 - 更正舊盤點：只補差額，盤點之後的到貨、遺失、重新盤點都不會被蓋掉
 - 整批盤點：全部存或全部不存，失敗時說出是哪一種治具
@@ -14,7 +14,10 @@ import pytest
 
 from app.fixture_lifecycle import adjust_fixture_quantity
 from app.fixtures import router as fixtures_router
-from app.models import AuditLog, Fixture, FixtureInventoryLog, FixtureLoan, PurchaseOrder, User
+from app.models import (
+    AuditLog, Fixture, FixtureInventoryLog, FixtureLoan, PurchaseOrder,
+    Schedule, ScheduleFixture, ScheduleStatus, User,
+)
 from app.utils import _now_utc_naive
 
 
@@ -140,6 +143,53 @@ def test_delete_fixture_ignores_closed_and_other_fixtures_orders(admin_client):
     resp = client.delete(f"/api/fixtures/{fixture_id}")
 
     assert resp.status_code == 200
+    with Session() as db:
+        assert not db.get(Fixture, fixture_id).is_active
+
+
+def _seed_schedule_using(Session, fixture_id: int, status: ScheduleStatus, rows: int = 1) -> None:
+    with Session() as db:
+        schedule = Schedule(
+            project_number="P-1", sample_name="s", standard="IEC 60068",
+            conditions='["iec60068_ab_-40_16h"]', status=status,
+        )
+        db.add(schedule)
+        db.flush()
+        db.add_all(
+            ScheduleFixture(schedule_id=schedule.id, fixture_id=fixture_id, quantity=1)
+            for _ in range(rows)
+        )
+        db.commit()
+
+
+def test_delete_fixture_blocks_pending_schedules(admin_client):
+    """待審核的排程還沒預約治具，借出紀錄查不到它，要另外擋；同一筆排程列兩次只算一筆。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session)
+    _seed_schedule_using(Session, fixture_id, ScheduleStatus.PENDING, rows=2)
+    _seed_schedule_using(Session, fixture_id, ScheduleStatus.PENDING)
+    _seed_schedule_using(Session, fixture_id, ScheduleStatus.CANCELLED)
+
+    resp = client.delete(f"/api/fixtures/{fixture_id}")
+
+    assert resp.status_code == 400
+    assert "還有 2 筆待審核的排程要用" in resp.json()["detail"]
+    with Session() as db:
+        assert db.get(Fixture, fixture_id).is_active
+
+
+def test_delete_fixture_ignores_ended_and_other_fixtures_schedules(admin_client):
+    """已取消、已完成、異常的排程不會再用到治具；別種治具的待審核排程也不該擋住刪除。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session)
+    other_id = _seed_plain_fixture(Session)
+    for status in (ScheduleStatus.CANCELLED, ScheduleStatus.DONE, ScheduleStatus.ERROR):
+        _seed_schedule_using(Session, fixture_id, status)
+    _seed_schedule_using(Session, other_id, ScheduleStatus.PENDING)
+
+    resp = client.delete(f"/api/fixtures/{fixture_id}")
+
+    assert resp.status_code == 200, resp.text
     with Session() as db:
         assert not db.get(Fixture, fixture_id).is_active
 

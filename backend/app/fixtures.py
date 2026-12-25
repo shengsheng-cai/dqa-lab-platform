@@ -10,6 +10,9 @@ from .models import (
     FixtureLoan,
     FixtureInventoryLog,
     PurchaseOrder,
+    Schedule,
+    ScheduleFixture,
+    ScheduleStatus,
     User,
     ReturnCondition,
 )
@@ -768,6 +771,23 @@ def delete_fixture(fixture_id: int, request: Request, _: None = Depends(require_
             raise HTTPException(
                 status_code=400,
                 detail=f"還有 {pending_orders} 筆待到貨，請先確認到貨或刪除採購單",
+            )
+        # 待審核的排程還沒預約治具，上面查借用紀錄看不到它
+        # 同一筆排程可能把同一種治具列兩次，只算一筆
+        pending_schedules = (
+            db.query(ScheduleFixture.schedule_id)
+            .join(Schedule)
+            .filter(
+                ScheduleFixture.fixture_id == fixture_id,
+                Schedule.status == ScheduleStatus.PENDING,
+            )
+            .distinct()
+            .count()
+        )
+        if pending_schedules > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"還有 {pending_schedules} 筆待審核的排程要用，請先確認或取消排程",
             )
         f.is_active = False
         log_audit(db, str(u.user_id or "unknown"), u.role, "DELETE", "fixture", fixture_id,

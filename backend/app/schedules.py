@@ -322,7 +322,7 @@ def _sync_reserved_fixture_assignment(db, schedule_id: int, device_id, due_date)
 
 
 def _reserve_schedule_fixtures(db, s: Schedule, device_id, due_date) -> None:
-    """把排程預約的治具落地成 reserved 借出；庫存不夠就整筆擋下。
+    """把排程預約的治具落地成 reserved 借出；庫存不夠或治具已刪除就整筆擋下。
 
     排程確認以前沒有守門：兩張排程各自預約同一支治具、加起來超過庫存時兩張都能
     確認成功，可借量被扣到 0，到現場才發現治具不夠分。這裡與手動借出共用
