@@ -299,7 +299,7 @@ def test_calibration_status_reads_the_latest_record_per_device(admin_client):
 @pytest.mark.parametrize("days_until_due", [-1, 2, 200])
 def test_failed_calibration_is_reported_whatever_the_due_date(admin_client, days_until_due):
     """校驗不通過就是不通過，到期日還很久也不能顯示成正常。"""
-    _add_calibration(admin_client, "CH-01", days_until_due, days_ago=0, result="fail")
+    _add_calibration(admin_client, "CH-01", days_until_due, days_ago=30, result="fail")
 
     assert _status_of(admin_client, "CH-01") == "failed"
 
@@ -401,3 +401,110 @@ def test_legacy_unknown_type_still_reads(api_client):
 
         assert resp.status_code == 200, resp.text
         assert resp.json()[0]["maintenance_type"] == "routine"
+
+
+# ── 必填欄位與下次日期 ────────────────────────────────────────────────────────
+
+CALIBRATION = {
+    "calibration_date": "2026-03-10T00:00:00Z",
+    "next_calibration_date": "2027-03-10T00:00:00Z",
+    "interval_days": 365,
+    "result": "pass",
+    "created_by": "陳工",
+}
+MAINTENANCE = {
+    "maintenance_date": "2026-03-10T06:30:00Z",
+    "maintenance_type": "preventive",
+    "description": "更換密封條",
+    "performed_by": "王工程師",
+    "next_maintenance_date": "2026-09-10T00:00:00Z",
+}
+
+REQUIRED_TEXT = [
+    ("calibrations", CALIBRATION, "created_by", "建立人"),
+    ("maintenances", MAINTENANCE, "description", "說明"),
+    ("maintenances", MAINTENANCE, "performed_by", "執行人員"),
+]
+NEXT_DATES = [
+    ("calibrations", CALIBRATION, "next_calibration_date", "下次校驗日期"),
+    ("maintenances", MAINTENANCE, "next_maintenance_date", "下次維護日期"),
+]
+
+
+def _create(client, kind, payload):
+    resp = client.post(f"/api/devices/CH-01/{kind}", json=payload)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def _assert_rejected(resp, *words):
+    assert resp.status_code == 400, resp.text
+    for word in words:
+        assert word in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u3000"])
+@pytest.mark.parametrize(("kind", "payload", "field", "label"), REQUIRED_TEXT)
+def test_blank_required_field_is_rejected(admin_client, kind, payload, field, label, blank):
+    """標了 * 的欄位空白或只有空格，新增與編輯都要擋下，並說出缺哪一欄。"""
+    url = f"/api/devices/CH-01/{kind}"
+
+    _assert_rejected(admin_client.post(url, json={**payload, field: blank}), label)
+    assert admin_client.get(url).json() == []
+
+    created = _create(admin_client, kind, payload)
+    _assert_rejected(admin_client.put(f"{url}/{created['id']}", json={field: blank}), label)
+    assert admin_client.get(url).json() == [created]
+
+
+@pytest.mark.parametrize(("kind", "payload", "field", "label"), NEXT_DATES)
+def test_next_date_before_this_date_is_rejected(admin_client, kind, payload, field, label):
+    """下次日期早於這次日期，新增與編輯都要擋下。"""
+    url = f"/api/devices/CH-01/{kind}"
+    day_before = {field: "2026-03-09T00:00:00Z"}
+
+    _assert_rejected(admin_client.post(url, json={**payload, **day_before}), label)
+    assert admin_client.get(url).json() == []
+
+    created = _create(admin_client, kind, payload)
+    _assert_rejected(admin_client.put(f"{url}/{created['id']}", json=day_before), label)
+    assert admin_client.get(url).json() == [created]
+
+
+@pytest.mark.parametrize(("kind", "payload", "field", "label"), NEXT_DATES)
+def test_moving_this_date_past_the_stored_next_date_is_rejected(admin_client, kind, payload, field, label):
+    """編輯只送這次日期時，要跟資料庫裡原本的下次日期比。"""
+    url = f"/api/devices/CH-01/{kind}"
+    created = _create(admin_client, kind, payload)
+
+    this_field = field.removeprefix("next_")
+    _assert_rejected(admin_client.put(f"{url}/{created['id']}", json={this_field: "2028-01-01T00:00:00Z"}), label)
+    assert admin_client.get(url).json() == [created]
+
+
+@pytest.mark.parametrize(("kind", "payload", "field", "label"), NEXT_DATES)
+def test_next_date_on_the_same_day_is_accepted(admin_client, kind, payload, field, label):
+    """只比日期：維護有時分、下次日期一律是午夜，直接比時間的話同一天會被當成早於。"""
+    created = _create(admin_client, kind, {**payload, field: "2026-03-10T00:00:00Z"})
+
+    assert created[field] == "2026-03-10T00:00:00"
+
+
+def test_editing_another_field_ignores_dates_already_out_of_order(api_client):
+    """以前存進去的顛倒日期不擋別的欄位：這次沒有動日期，就不檢查日期。"""
+    import app.devices_maintenance as dm_module
+    from app.models import DeviceCalibration
+
+    with api_client(dm_module, maintenance_router, role="admin") as (client, Session):
+        with Session() as db:
+            db.add(DeviceCalibration(
+                id=1, device_id="CH-01", interval_days=365, result="pass", created_by="陳工",
+                calibration_date=datetime.datetime(2026, 3, 10),
+                next_calibration_date=datetime.datetime(2026, 3, 1),
+            ))
+            db.commit()
+
+        resp = client.put("/api/devices/CH-01/calibrations/1", json={"notes": "補備註"})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["notes"] == "補備註"

@@ -726,3 +726,29 @@ def _assert_keeper_is_chen(Session, fixture_id: int) -> None:
         fixture = db.query(Fixture).filter(Fixture.id == fixture_id).first()
         assert fixture.keeper_name == "陳工"
         assert fixture.keeper_user_id == 2
+
+
+@pytest.mark.parametrize("missing_user_id", [999, 0])
+def test_set_keeper_rejects_missing_user(admin_client, missing_user_id):
+    """保管人不存在要回 404，不是伺服器錯誤，原本的保管人也不能動到。0 也是不存在的編號，不是清除。"""
+    client, Session = admin_client
+    fixture_id = _seed_keeper_fixture(client, Session)
+
+    resp = client.patch(f"/api/fixtures/{fixture_id}/keeper", json={"keeper_user_id": missing_user_id})
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "使用者不存在"
+    _assert_keeper_is_chen(Session, fixture_id)
+
+
+def test_set_keeper_can_clear(admin_client):
+    """送 null 才是清除保管人，編號和名字一起清掉。"""
+    client, Session = admin_client
+    fixture_id = _seed_keeper_fixture(client, Session)
+
+    resp = client.patch(f"/api/fixtures/{fixture_id}/keeper", json={"keeper_user_id": None})
+
+    assert resp.status_code == 200, resp.text
+    with Session() as db:
+        fixture = db.get(Fixture, fixture_id)
+        assert (fixture.keeper_user_id, fixture.keeper_name) == (None, None)

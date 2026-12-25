@@ -613,16 +613,16 @@ def set_keeper(fixture_id: int, body: SetKeeperBody, request: Request, _: None =
         if not f:
             raise HTTPException(status_code=404, detail="治具不存在")
 
-        f.keeper_user_id = body.keeper_user_id
-
-        # 保存當下姓名作快照備援；讀取時仍以 User.display_name 反映後續改名。
-        if body.keeper_user_id:
-            u = db.query(User).filter(User.id == body.keeper_user_id).first()
-            if not u:
+        # null 才是清除；其他編號（含 0）都要先確認真的有這個人，不然存檔時會被外鍵擋成 500
+        keeper = None
+        if body.keeper_user_id is not None:
+            keeper = db.query(User).filter(User.id == body.keeper_user_id).first()
+            if not keeper:
                 raise HTTPException(status_code=404, detail="使用者不存在")
-            f.keeper_name = u.display_name
-        else:
-            f.keeper_name = None
+
+        f.keeper_user_id = body.keeper_user_id
+        # 保存當下姓名作快照備援；讀取時仍以 User.display_name 反映後續改名。
+        f.keeper_name = keeper.display_name if keeper else None
 
         log_audit(db, str(actor.user_id or "unknown"), actor.role, "KEEPER_SET", "fixture", fixture_id,
                   f"設定保管人：{f.keeper_name or '（清除）'}")

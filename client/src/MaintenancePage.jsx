@@ -159,11 +159,19 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
   };
 
   const handleSave = async () => {
-    const dateFields = modalType === "calibrations"
-      ? [["calibration_date", "校驗日期"], ["next_calibration_date", "下次校驗日期"]]
-      : [["maintenance_date", "維護日期"]];
-    for (const [field, label] of dateFields) {
-      if (!form[field]) { showToast(`${label} 為必填`, "error"); return; }
+    // 這次的日期要排第一個，下面拿它跟下次日期比
+    const requiredFields = modalType === "calibrations"
+      ? [["calibration_date", "校驗日期"], ["next_calibration_date", "下次校驗日期"], ["created_by", "建立人"]]
+      : [["maintenance_date", "維護日期"], ["description", "說明"], ["performed_by", "執行人員"]];
+    for (const [field, label] of requiredFields) {
+      if (!form[field]?.trim()) { showToast(`${label} 為必填`, "error"); return; }
+    }
+    // 只比日期：維護日期帶時分，下次日期只有日期，同一天可以存
+    const [dateField, dateLabel] = requiredFields[0];
+    const nextDate = form[`next_${dateField}`];
+    if (nextDate && nextDate < toDateOnlyInput(form[dateField])) {
+      showToast(`下次${dateLabel}不能早於${dateLabel}`, "error");
+      return;
     }
     // 舊資料可能帶著系統不認得的類型。後端會擋，但那是一個難看的 422，
     // 在這裡先說清楚要做什麼。
