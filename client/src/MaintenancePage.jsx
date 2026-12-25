@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import api from "./api";
 import { DEVICE_IDS } from "./constants";
 import { useToast } from "./components/useToast";
@@ -84,11 +84,46 @@ function DateTimeFieldRow({ label, value, onChange }) {
   );
 }
 
+const NOTHING_READ = { records: [], error: "", loaded: false };
+
+/**
+ * 讀某一台設備的一張紀錄表。校驗與維護各用一次，各自記自己的失敗原因：
+ * 校驗讀得到、維護讀不到時，不要兩張一起變成錯誤畫面。
+ *
+ * 換設備或重抓之後，前一次的回應不管成功或失敗都不再寫進畫面，否則快速切換時，
+ * 晚回來的上一台會蓋掉目前這台。reload 抓的一律是目前選的那台，所以存檔途中換了設備，
+ * 存完也不會把原本那台抓回來。
+ */
+function useDeviceRecords(deviceId, kind, active) {
+  const [result, setResult] = useState({ deviceId, ...NOTHING_READ });
+  const [reloadKey, setReloadKey] = useState(0);
+
+  // 換設備時先清掉手上的資料：讀取失敗時會保留上次讀到的內容，沒清的話那份會是
+  // 「上一台設備的紀錄」掛在新設備底下，比空白更難發現。
+  if (result.deviceId !== deviceId) setResult({ deviceId, ...NOTHING_READ });
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    api.get(`/api/devices/${deviceId}/${kind}`)
+      .then((res) => {
+        if (!cancelled) setResult({ deviceId, records: res.data, error: "", loaded: true });
+      })
+      .catch((e) => {
+        if (!cancelled) setResult((prev) => ({ ...prev, error: describeLoadError(e), loaded: true }));
+      });
+    return () => { cancelled = true; };
+  }, [active, deviceId, kind, reloadKey]);
+
+  const reload = () => setReloadKey((k) => k + 1);
+  return { ...result, reload };
+}
+
 export default function MaintenancePage({ active, role, onCalibrationChange }) {
   const { showToast } = useToast();
   const [selectedDevice, setSelectedDevice] = useState("CH-01");
-  const [calibrations, setCalibrations] = useState([]);
-  const [maintenances, setMaintenances] = useState([]);
+  const calibrations = useDeviceRecords(selectedDevice, "calibrations", active);
+  const maintenances = useDeviceRecords(selectedDevice, "maintenances", active);
   const [showModal, setShowModal] = useState(false);
   const [modalType, setModalType] = useState("calibrations");
   const [editItem, setEditItem] = useState(null);
@@ -96,50 +131,6 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { record, type }
-  const [calError, setCalError] = useState("");
-  const [maintError, setMaintError] = useState("");
-  const [calLoaded, setCalLoaded] = useState(false);
-  const [maintLoaded, setMaintLoaded] = useState(false);
-
-  // 兩張表各自記自己的失敗原因：校驗讀得到、維護讀不到時，不要兩張一起變成錯誤畫面
-  const fetchCalibrations = useCallback(async () => {
-    try {
-      const res = await api.get(`/api/devices/${selectedDevice}/calibrations`);
-      setCalibrations(res.data);
-      setCalError("");
-    } catch (e) {
-      setCalError(describeLoadError(e));
-    } finally {
-      setCalLoaded(true);
-    }
-  }, [selectedDevice]);
-
-  const fetchMaintenances = useCallback(async () => {
-    try {
-      const res = await api.get(`/api/devices/${selectedDevice}/maintenances`);
-      setMaintenances(res.data);
-      setMaintError("");
-    } catch (e) {
-      setMaintError(describeLoadError(e));
-    } finally {
-      setMaintLoaded(true);
-    }
-  }, [selectedDevice]);
-
-  // 換設備時先清掉手上的資料：讀取失敗時會保留上次讀到的內容，沒清的話那份會是
-  // 「上一台設備的紀錄」掛在新設備底下，比空白更難發現。
-  useEffect(() => {
-    setCalibrations([]);
-    setMaintenances([]);
-    setCalLoaded(false);
-    setMaintLoaded(false);
-  }, [selectedDevice]);
-
-  useEffect(() => {
-    if (!active) return;
-    fetchCalibrations();
-    fetchMaintenances();
-  }, [active, selectedDevice, fetchCalibrations, fetchMaintenances]);
 
   const openCreate = (type) => {
     const now = new Date();
@@ -203,7 +194,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
         showToast("新增成功", "success");
       }
       setShowModal(false);
-      if (modalType === "calibrations") fetchCalibrations(); else fetchMaintenances();
+      (modalType === "calibrations" ? calibrations : maintenances).reload();
       onCalibrationChange?.();
     } catch (e) {
       showToast(e.response?.data?.detail || "操作失敗", "error");
@@ -235,7 +226,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       await api.delete(`/api/devices/${selectedDevice}/${type}/${record.id}`);
       showToast("已刪除", "success");
       setDeleteTarget(null);
-      if (type === "calibrations") fetchCalibrations(); else fetchMaintenances();
+      (type === "calibrations" ? calibrations : maintenances).reload();
       onCalibrationChange?.();
     } catch (e) {
       showToast(e.response?.data?.detail || "刪除失敗", "error");
@@ -268,23 +259,23 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
             <span style={sectionTitle}>校驗紀錄</span>
             {role === "admin" && <button onClick={() => openCreate("calibrations")} style={btnSecondary}>+ 新增</button>}
           </div>
-          {calError && calibrations.length > 0 && (
-            <StaleBanner error={calError} onRetry={fetchCalibrations} />
+          {calibrations.error && calibrations.records.length > 0 && (
+            <StaleBanner error={calibrations.error} onRetry={calibrations.reload} />
           )}
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr>{["校驗日期", "下次校驗日期", "間隔", "結果", ...(role === "admin" ? ["操作"] : [])].map(h => <th key={h} style={thS}>{h}</th>)}</tr>
             </thead>
             <tbody>
-              {calibrations.length === 0 ? (
+              {calibrations.records.length === 0 ? (
                 <ListStateRow
                   colSpan={role === "admin" ? 5 : 4}
-                  loading={!calLoaded}
-                  error={calError}
+                  loading={!calibrations.loaded}
+                  error={calibrations.error}
                   empty="尚無校驗紀錄"
-                  onRetry={fetchCalibrations}
+                  onRetry={calibrations.reload}
                 />
-              ) : calibrations.map(c => (
+              ) : calibrations.records.map(c => (
                 <tr key={c.id}>
                   <td style={tdS}>{formatDateOnly(c.calibration_date)}</td>
                   <td style={tdS}>{formatDateOnly(c.next_calibration_date)}</td>
@@ -312,23 +303,23 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
             <span style={sectionTitle}>維護紀錄</span>
             {role === "admin" && <button onClick={() => openCreate("maintenances")} style={btnSecondary}>+ 新增</button>}
           </div>
-          {maintError && maintenances.length > 0 && (
-            <StaleBanner error={maintError} onRetry={fetchMaintenances} />
+          {maintenances.error && maintenances.records.length > 0 && (
+            <StaleBanner error={maintenances.error} onRetry={maintenances.reload} />
           )}
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr>{["維護日期", "類型", "說明", "執行人員", "下次維護日期", ...(role === "admin" ? ["操作"] : [])].map(h => <th key={h} style={thS}>{h}</th>)}</tr>
             </thead>
             <tbody>
-              {maintenances.length === 0 ? (
+              {maintenances.records.length === 0 ? (
                 <ListStateRow
                   colSpan={role === "admin" ? 6 : 5}
-                  loading={!maintLoaded}
-                  error={maintError}
+                  loading={!maintenances.loaded}
+                  error={maintenances.error}
                   empty="尚無維護紀錄"
-                  onRetry={fetchMaintenances}
+                  onRetry={maintenances.reload}
                 />
-              ) : maintenances.map(m => (
+              ) : maintenances.records.map(m => (
                 <tr key={m.id}>
                   <td style={tdS}>{formatLocalDateTime(m.maintenance_date)}</td>
                   <td style={{ ...tdS, color: isKnownMaintenanceType(m.maintenance_type) ? C.textPrimary : C.warning }}>
