@@ -159,6 +159,18 @@ def _fixture_name(fixture: Fixture) -> str:
     return f"{fixture.interface_type} — {fixture.form_factor}"
 
 
+def _assert_fixture_not_deleted(fixture: Fixture) -> None:
+    """HTTP route guard：已刪除的治具不收盤點，也不收舊盤點的更正。
+
+    治具刪除後資料列還在，只是清單上看不到；照樣存的話，改到的是沒有人看得到的庫存。
+    """
+    if not fixture.is_active:
+        raise HTTPException(
+            status_code=404,
+            detail=f"{_fixture_name(fixture)} 已經被刪除，不能再盤點或修改盤點數量",
+        )
+
+
 def record_inventory_count(
     db,
     fixture: Fixture,
@@ -172,6 +184,7 @@ def record_inventory_count(
     盤點填的是現場數到的數量。有借出或預約在外時，現場數不到那幾件，照數到的覆寫總數會把
     還在外面的從庫存裡扣掉，歸還後也回不來，所以直接拒絕；確定要改總數的走編輯治具。
     """
+    _assert_fixture_not_deleted(fixture)
     require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     counts = stock_counts(fixture, build_loan_qty_map(db, [fixture.id]))
     if counts.units_out:
@@ -228,6 +241,7 @@ def update_inventory_log_count(
     不能直接把庫存設成更正後的數字：盤點之後可能又到貨或遺失，直接覆寫會把那些變動蓋掉。
     後來又盤過一次的，庫存已經以那次為準，這裡只改紀錄。
     """
+    _assert_fixture_not_deleted(fixture)
     require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     recounted_later = (
         db.query(FixtureInventoryLog.id)

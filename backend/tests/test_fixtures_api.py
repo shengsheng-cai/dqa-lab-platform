@@ -4,6 +4,7 @@ T-15: fixtures API 補充測試
 - update_inventory：負數盤點擋下、歸零合法；有借出或預約在外時不收盤點
 - 更正舊盤點：只補差額，盤點之後的到貨、遺失、重新盤點都不會被蓋掉
 - 整批盤點：全部存或全部不存，失敗時說出是哪一種治具
+- 已刪除的治具：不能再盤、不能更正舊盤點，但舊盤點紀錄仍刪得掉
 - create_loan：借用人指到不存在的帳號要被擋
 - 保管人只能從 PATCH /{id}/keeper 設定，編輯治具碰不到它
 """
@@ -610,6 +611,76 @@ def test_batch_count_of_unknown_fixture_saves_nothing(admin_client):
     assert resp.status_code == 404
     assert "9999" in resp.json()["detail"]
     assert _snapshot(Session) == before
+
+
+# ---------- 治具已經被刪除 ----------
+
+
+def _seed_deleted_fixture(client, Session) -> tuple[int, int]:
+    """盤過一次之後才被刪除的 HDMI，回傳（治具 id, 那筆盤點紀錄 id）。"""
+    with Session() as db:
+        fixture = Fixture(interface_type="HDMI", form_factor="2.1", total_quantity=5,
+                          shortage=0, is_active=True)
+        db.add(fixture)
+        db.commit()
+        fixture_id = fixture.id
+    log_id = _count(client, fixture_id, 5)
+    assert client.delete(f"/api/fixtures/{fixture_id}").status_code == 200
+    return fixture_id, log_id
+
+
+@pytest.mark.parametrize("method, url", [
+    ("POST", "/api/fixtures/{fixture_id}/inventory?actual_quantity=3"),
+    ("POST", "/api/fixtures/inventory-logs?fixture_id={fixture_id}&actual_quantity=3"),
+    ("PATCH", "/api/fixtures/inventory-logs/{log_id}?actual_quantity=3"),
+])
+def test_deleted_fixture_cannot_be_counted_or_corrected(admin_client, method, url):
+    """畫面還沒更新時別人刪掉了治具，再盤下去會改到清單上看不到的庫存。"""
+    client, Session = admin_client
+    fixture_id, log_id = _seed_deleted_fixture(client, Session)
+    before = _snapshot(Session)
+
+    resp = client.request(method, url.format(fixture_id=fixture_id, log_id=log_id))
+
+    assert resp.status_code == 404, resp.text
+    assert "HDMI — 2.1 已經被刪除" in resp.json()["detail"]
+    assert _snapshot(Session) == before
+
+
+@pytest.mark.parametrize("action", ["盤點", "更正"])
+def test_batch_with_a_deleted_fixture_saves_nothing(admin_client, action):
+    """其他治具的新增、修改、刪除都沒問題，也要跟著整批退回。"""
+    client, Session = admin_client
+    good, corrected, removed = (_seed_plain_fixture(Session, total_quantity=5) for _ in range(3))
+    corrected_log, removed_log = _count(client, corrected, 5), _count(client, removed, 5)
+    gone, gone_log = _seed_deleted_fixture(client, Session)
+    before = _snapshot(Session)
+    counts, corrections = [(good, 3)], [(corrected_log, corrected, 6)]
+    if action == "盤點":
+        counts.append((gone, 3))
+    else:
+        corrections.append((gone_log, gone, 3))
+
+    resp = _batch(client, counts=counts, corrections=corrections, deletions=[(removed_log, removed)])
+
+    assert resp.status_code == 404, resp.text
+    assert "HDMI — 2.1 已經被刪除" in resp.json()["detail"]
+    assert _snapshot(Session) == before
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_records_of_a_deleted_fixture_can_still_be_deleted(admin_client, batch):
+    """刪除紀錄不動庫存，治具不在了也要清得掉。"""
+    client, Session = admin_client
+    fixture_id, log_id = _seed_deleted_fixture(client, Session)
+
+    if batch:
+        resp = _batch(client, deletions=[(log_id, fixture_id)])
+    else:
+        resp = client.delete(f"/api/fixtures/inventory-logs/{log_id}")
+
+    assert resp.status_code == 200, resp.text
+    assert _snapshot(Session)["logs"] == {}
 
 
 def test_batch_is_admin_only(api_client):
