@@ -1,6 +1,6 @@
 /**
- * 設備校驗狀態的對照表。後端回 ok / due_soon / overdue / unknown
- * （`devices_maintenance.py`，沒有任何校驗紀錄時是 unknown）。
+ * 設備校驗狀態的對照表。後端回 ok / due_soon / overdue / failed / unknown
+ * （`devices_maintenance.py`，沒有任何校驗紀錄時是 unknown，最新一筆結果不通過時是 failed）。
  *
  * 同一份代碼不要在兩個地方各翻一次：設備卡以前寫「未校驗」、左欄摘要寫「未知」，
  * 同一台設備在兩個畫面得到兩種說法。
@@ -10,6 +10,7 @@ const CALIBRATION_STATUS_LABEL = Object.freeze({
   ok: "正常",
   due_soon: "即將到期",
   overdue: "逾期",
+  failed: "不通過",
   unknown: "未校驗",
 });
 

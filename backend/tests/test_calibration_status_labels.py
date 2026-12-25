@@ -6,7 +6,7 @@
 等於宣稱那台設備沒有校驗紀錄。兩邊都不會紅，這裡把它變成會紅的測試。
 
 跟 test_sim_phase_labels.py 同一個做法，驗的不是後端邏輯，而是 repo 裡兩份東西必須同步。
-比對來源用 models.py 的 CalibrationStatus：那是這四個值的權威，計算的地方
+比對來源用 models.py 的 CalibrationStatus：那是這些值的權威，計算的地方
 （devices_maintenance.py 的 calibration-status 端點）只能從它挑。
 """
 import pathlib

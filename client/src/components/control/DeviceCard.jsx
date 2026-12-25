@@ -28,11 +28,12 @@ const qcBtnStyle = {
   whiteSpace: "nowrap",
 };
 
-// 只有這三個狀態要掛徽章（ok 不掛）。文字走 utils/calibration.js 的共用對照表，
+// 除了 ok，每個狀態都要掛徽章。文字走 utils/calibration.js 的共用對照表，
 // 這裡只管顏色。
 const CALIB_BADGE_CFG = {
   due_soon: { bg: C.warningBg,    color: C.warningAlt, borderColor: `${C.warningAlt}44` },
   overdue:  { bg: C.errorBg,      color: C.error,      borderColor: `${C.error}44`      },
+  failed:   { bg: C.errorBg,      color: C.error,      borderColor: `${C.error}44`      },
   unknown:  { bg: C.surfaceHover,  color: C.textMuted,  borderColor: `${C.border}44`     },
 };
 

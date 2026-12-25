@@ -231,20 +231,26 @@ def test_calibration_status_api(admin_client):
         assert data[device_id]["status"] == "unknown"
 
 
-def _add_calibration(client, device_id, days_until_due):
-    """在指定設備上建一筆校驗紀錄，下次到期日距今 days_until_due 天（可為負）。"""
+def _add_calibration(client, device_id, days_until_due, *, days_ago=365, at="00:00:00", result="pass"):
+    """建一筆校驗：days_ago 天前做的、結果是 result，下次到期日距今 days_until_due 天（可為負）。"""
     today = datetime.date.today()
     resp = client.post(
         f"/api/devices/{device_id}/calibrations",
         json={
-            "calibration_date": f"{today - datetime.timedelta(days=365)}T00:00:00",
+            "calibration_date": f"{today - datetime.timedelta(days=days_ago)}T{at}",
             "next_calibration_date": f"{today + datetime.timedelta(days=days_until_due)}T00:00:00",
             "interval_days": 365,
-            "result": "pass",
+            "result": result,
             "created_by": "admin",
         },
     )
     assert resp.status_code == 201
+
+
+def _status_of(client, device_id):
+    resp = client.get("/api/maintenance/calibration-status")
+    assert resp.status_code == 200
+    return resp.json()[device_id]["status"]
 
 
 @pytest.mark.parametrize(
@@ -280,15 +286,46 @@ def test_calibration_status_classifies_by_days_remaining(
 
 
 def test_calibration_status_reads_the_latest_record_per_device(admin_client):
-    """同一台有多筆校驗時，狀態要看最新那筆，不能被舊紀錄蓋過去。"""
-    _add_calibration(admin_client, "CH-02", -100)   # 舊的、早就逾期
-    _add_calibration(admin_client, "CH-02", 200)    # 新的、還很久
+    """同一台有多筆校驗時看校驗日期最新的那筆，不看誰的到期日最晚，也不看誰最後才輸入。"""
+    _add_calibration(admin_client, "CH-02", 10, days_ago=5)      # 最近一次校驗，先輸入
+    _add_calibration(admin_client, "CH-02", 200, days_ago=100)   # 補登以前的，到期日反而更晚
 
-    resp = admin_client.get("/api/maintenance/calibration-status")
-    assert resp.json()["CH-02"]["status"] == "ok"
+    assert _status_of(admin_client, "CH-02") == "due_soon"
 
     # 沒建紀錄的設備維持 unknown，不會被別台的資料污染
-    assert resp.json()["CH-03"]["status"] == "unknown"
+    assert _status_of(admin_client, "CH-03") == "unknown"
+
+
+@pytest.mark.parametrize("days_until_due", [-1, 2, 200])
+def test_failed_calibration_is_reported_whatever_the_due_date(admin_client, days_until_due):
+    """校驗不通過就是不通過，到期日還很久也不能顯示成正常。"""
+    _add_calibration(admin_client, "CH-01", days_until_due, days_ago=0, result="fail")
+
+    assert _status_of(admin_client, "CH-01") == "failed"
+
+
+def test_failed_calibration_is_not_hidden_by_an_older_pass(admin_client):
+    """以前採用到期日最晚的那筆，所以今天不通過會被到期日更晚的舊「通過」蓋掉。"""
+    _add_calibration(admin_client, "CH-01", 400, days_ago=10)
+    _add_calibration(admin_client, "CH-01", 365, days_ago=0, result="fail")
+
+    assert _status_of(admin_client, "CH-01") == "failed"
+
+
+def test_passing_again_on_the_same_day_clears_the_failure(admin_client):
+    """同一天校驗兩次，看後建立的那筆：修好重驗通過就恢復正常。"""
+    _add_calibration(admin_client, "CH-01", 365, days_ago=0, result="fail")
+    _add_calibration(admin_client, "CH-01", 365, days_ago=0)
+
+    assert _status_of(admin_client, "CH-01") == "ok"
+
+
+def test_same_day_calibrations_ignore_the_time_of_day(admin_client):
+    """校驗日期以天為單位。直接打 API 帶了時分，也不能讓同一天先建立的那筆贏過後建立的。"""
+    _add_calibration(admin_client, "CH-01", 365, days_ago=0, at="09:00:00", result="fail")
+    _add_calibration(admin_client, "CH-01", 365, days_ago=0)
+
+    assert _status_of(admin_client, "CH-01") == "ok"
 
 
 # ── 維護類型的允許值 ──────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 import { calibrationStatusLabel } from "../../utils/calibration";
 
 export default function CalibrationSummaryPanel({ calibrationStatusMap }) {
-  const counts = { ok: 0, due_soon: 0, overdue: 0, unknown: 0 };
+  const counts = { ok: 0, due_soon: 0, overdue: 0, failed: 0, unknown: 0 };
   Object.values(calibrationStatusMap || {}).forEach(v => {
     if (counts[v.status] !== undefined) counts[v.status]++;
     else counts.unknown++;
@@ -12,6 +12,7 @@ export default function CalibrationSummaryPanel({ calibrationStatusMap }) {
     { label: calibrationStatusLabel("ok"), value: counts.ok, color: "#3fb950" },
     { label: calibrationStatusLabel("due_soon"), value: counts.due_soon, color: counts.due_soon > 0 ? "#e3b341" : "#8b949e" },
     { label: calibrationStatusLabel("overdue"), value: counts.overdue, color: counts.overdue > 0 ? "#f85149" : "#8b949e" },
+    { label: calibrationStatusLabel("failed"), value: counts.failed, color: counts.failed > 0 ? "#f85149" : "#8b949e" },
     { label: calibrationStatusLabel("unknown"), value: counts.unknown, color: "#8b949e" },
   ];
   return (

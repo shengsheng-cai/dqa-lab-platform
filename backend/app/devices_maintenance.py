@@ -260,24 +260,18 @@ def delete_maintenance(
 
 @router.get("/api/maintenance/calibration-status")
 def calibration_status():
-    """回傳所有設備的校驗狀態摘要"""
+    """回傳所有設備的校驗狀態摘要。
+
+    每台只看校驗日期最新的那筆，同一天有好幾筆就看最後建立的。不能挑下次到期日最晚的：
+    今天校驗不通過，會被以前那筆到期日更晚的「通過」蓋掉。
+    """
     today = _now_utc_naive()
     with SessionLocal() as db:
-        subq = (
-            db.query(
-                DeviceCalibration.device_id,
-                func.max(DeviceCalibration.next_calibration_date).label("max_date"),
-            )
-            .group_by(DeviceCalibration.device_id)
-            .subquery()
-        )
+        # 由舊到新排好，同一台後面的蓋掉前面的，留下來的就是最新那筆。
+        # 只比日期不比時分：校驗以天為單位，直接打 API 可能會帶時分。
         rows = (
             db.query(DeviceCalibration)
-            .join(
-                subq,
-                (DeviceCalibration.device_id == subq.c.device_id)
-                & (DeviceCalibration.next_calibration_date == subq.c.max_date),
-            )
+            .order_by(func.date(DeviceCalibration.calibration_date), DeviceCalibration.id)
             .all()
         )
         latest_map = {r.device_id: r for r in rows}
@@ -293,7 +287,11 @@ def calibration_status():
             }
             continue
         days_remaining = (latest.next_calibration_date - today).days
-        if days_remaining < 0:
+        # 不通過就是不通過，跟到期日無關。結果欄位沒有限制可填的值，"pass" 以外一律算
+        # 不通過，跟維護頁那張表的判斷一致。
+        if latest.result != "pass":
+            status = CalibrationStatus.FAILED
+        elif days_remaining < 0:
             status = CalibrationStatus.OVERDUE
         elif days_remaining <= 30:
             status = CalibrationStatus.DUE_SOON

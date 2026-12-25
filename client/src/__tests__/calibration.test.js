@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import { calibrationStatusLabel, calibrationBadgeLabel } from "../utils/calibration";
 
 describe("calibrationStatusLabel", () => {
-  it("後端的四個狀態都翻得出中文", () => {
+  it("後端的每個狀態都翻得出中文", () => {
     expect(calibrationStatusLabel("ok")).toBe("正常");
     expect(calibrationStatusLabel("due_soon")).toBe("即將到期");
     expect(calibrationStatusLabel("overdue")).toBe("逾期");
+    expect(calibrationStatusLabel("failed")).toBe("不通過");
     expect(calibrationStatusLabel("unknown")).toBe("未校驗");
   });
 
@@ -23,6 +24,7 @@ describe("calibrationBadgeLabel", () => {
   it("徽章要帶「校驗」兩個字，單獨掛在卡片上才看得懂", () => {
     expect(calibrationBadgeLabel("due_soon")).toBe("校驗即將到期");
     expect(calibrationBadgeLabel("overdue")).toBe("校驗逾期");
+    expect(calibrationBadgeLabel("failed")).toBe("校驗不通過");
   });
 
   it("沒有校驗紀錄時，卡片與左欄摘要用同一個說法", () => {
