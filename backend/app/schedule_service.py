@@ -30,6 +30,8 @@ logger = logging.getLogger("schedule_service")
 
 INTER_CONDITION_BUFFER_HOURS = 0.5
 ACTIVE_STATUSES = [ScheduleStatus.PENDING, ScheduleStatus.CONFIRMED, ScheduleStatus.RUNNING]
+# 結案了，不能再改狀態。「異常」不在兩份裡：它不佔時段，但還要靠取消來結案
+CLOSED_STATUSES = [ScheduleStatus.DONE, ScheduleStatus.CANCELLED]
 STABILIZATION_HOURS = STABILIZATION_MINUTES / 60.0
 
 

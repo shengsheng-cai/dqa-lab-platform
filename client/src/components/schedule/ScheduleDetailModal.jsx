@@ -103,6 +103,9 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const canEdit = role === "admin";
   const isPending = schedule.status === "待審核";
+  const isClosed = schedule.status === "已完成" || schedule.status === "已取消";
+  // 填取消原因填到一半，排程可能已經被別人結案，這時整段要跟著收掉
+  const isCancelling = cancelOpen && !isClosed;
   // 只有還沒跑完的排程才需要看設備現況；已完成／已取消那台現在在做什麼與這筆無關，
   // 顯示出來只會讓人以為那是這筆排程的狀態，所以那些狀態直接不給設備編號。
   const liveDeviceId = (schedule.status === "已確認" || schedule.status === "進行中")
@@ -152,6 +155,23 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
     fetchPreview();
   }, [fetchPreview]);
 
+  // 確認或取消被擋下來，常常是別人已經動過這筆，而這裡還停在打開時的樣子。
+  // 說出原因之外也要換成最新的，不然人只會對著舊狀態再按一次。
+  async function reportStatusFailure(e) {
+    setError(e.response?.data?.detail || "操作失敗");
+    showToast(e.response?.data?.detail || "操作失敗", "error", 4000, e.response?.data?.hint);
+    if (e.response?.status !== 409) return;
+    const refreshThis = async () => {
+      try {
+        const { data: latest } = await api.get(`/api/schedules/${schedule.id}`);
+        // 沒動過的備註跟著換新，否則之後按「儲存備註」會把別人寫的蓋掉；自己打到一半的留著
+        setNote((typed) => typed === (schedule.note || "") ? latest.note || "" : typed);
+        onUpdated(latest);
+      } catch { /* 讀不到就留著舊畫面，上面那句已經說了為什麼不能改 */ }
+    };
+    await Promise.all([refreshThis(), onMutation()]);
+  }
+
   async function confirm() {
     setSaving(true);
     setError("");
@@ -165,8 +185,7 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
       await onMutation();
       setResultScreen({ type: "confirmed", data: res.data });
     } catch (e) {
-      setError(e.response?.data?.detail || "操作失敗");
-      showToast(e.response?.data?.detail || "操作失敗", "error", 4000, e.response?.data?.hint);
+      await reportStatusFailure(e);
     } finally {
       setSaving(false);
     }
@@ -186,8 +205,7 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
       await onMutation();
       onClose();
     } catch (e) {
-      setError(e.response?.data?.detail || "操作失敗");
-      showToast(e.response?.data?.detail || "操作失敗", "error", 4000, e.response?.data?.hint);
+      await reportStatusFailure(e);
     } finally {
       setSaving(false);
     }
@@ -307,17 +325,17 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "14px 20px 20px" }}>
       {error && <div style={{ color: C.error, fontSize: 13 }}>{error}</div>}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
-      {role === "admin" && (schedule.status === "已取消" || schedule.status === "已完成") && (
+      {role === "admin" && isClosed && (
         <button onClick={del} style={{ ...cancelBtn, color: C.error, borderColor: C.errorDark }}>
           刪除
         </button>
       )}
-      {schedule.status !== "已取消" && schedule.status !== "已完成" && (
+      {!isClosed && (
         <button onClick={cancel} disabled={saving} style={cancelOpen ? { ...cancelBtn, color: C.error, borderColor: C.errorDark } : cancelBtn}>
           {cancelOpen ? (saving ? "取消中..." : "確認取消排程") : "取消排程"}
         </button>
       )}
-      {cancelOpen && (
+      {isCancelling && (
         <button onClick={() => { setCancelOpen(false); setCancelReason(""); }} style={cancelBtn}>
           返回
         </button>
@@ -497,7 +515,7 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
                 </div>
               )}
 
-              {cancelOpen && (
+              {isCancelling && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   {schedule.status === "進行中" && (
                     <div style={{ fontSize: 12, color: C.error, background: C.errorBg, border: `1px solid ${C.error}`, borderRadius: 6, padding: "8px 10px", fontWeight: 600 }}>

@@ -25,7 +25,7 @@ from .utils import _now_utc, _now_utc_naive, _to_naive_utc, _parse_conditions
 from .audit_log import log_audit
 from .schedule_api import schedule_start_http_error
 from .schedule_service import (
-    ACTIVE_STATUSES,
+    ACTIVE_STATUSES, CLOSED_STATUSES,
     _complete_schedule, _release_schedule_fixtures,
     _calc_condition_hours, _calc_total_hours,
     _build_running_until,
@@ -382,6 +382,10 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
         s = db.query(Schedule).filter(Schedule.id == schedule_id).first()
         if not s:
             raise HTTPException(status_code=404, detail="找不到排程")
+        # 送出的人可能開著舊畫面，不知道別人已經結案；放行的話已完成會被改成已取消。
+        # 沒帶狀態的修改（補備註）不受影響
+        if body.status is not None and s.status in CLOSED_STATUSES:
+            raise HTTPException(status_code=409, detail=f"排程已是「{s.status}」，不能再改狀態")
 
         if body.note is not None:
             s.note = body.note
@@ -439,7 +443,7 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
                     status_code=409,
                     detail="啟動排程不能同時修改內容，請先儲存修改後再啟動",
                 )
-        elif body.status in (ScheduleStatus.CANCELLED, ScheduleStatus.DONE):
+        elif body.status in CLOSED_STATUSES:
             original_status = s.status
             original_device_id = s.device_id
             new_device_id = body.device_id or s.device_id

@@ -817,6 +817,50 @@ def test_patch_done_returns_fixtures_and_stops_device(session_factory):
         assert loan.return_date is not None
 
 
+@pytest.mark.parametrize("closed", [ScheduleStatus.DONE, ScheduleStatus.CANCELLED])
+@pytest.mark.parametrize("target", list(ScheduleStatus))
+def test_closed_schedule_rejects_any_status_change(session_factory, closed, target):
+    """已完成、已取消就是結案了：畫面開著舊的詳情再按一次，也不能改掉結果。"""
+    Session = session_factory
+    sid = _seed_confirmed(Session)
+    with Session() as db:
+        schedule = db.get(Schedule, sid)
+        schedule.status = closed
+        schedule.note = "原本的備註"
+        db.commit()
+    client = _make_client(schedules_router, _states({"CH-01": {"status": "IDLE"}}))
+
+    resp = client.patch(
+        f"/api/schedules/{sid}",
+        json={"status": target, "note": "新備註", "rejection_note": "不做了"},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert f"「{closed}」" in resp.json()["detail"], "要說出目前是什麼狀態"
+    with Session() as db:
+        schedule = db.get(Schedule, sid)
+        assert schedule.status == closed
+        assert (schedule.note, schedule.rejection_note) == ("原本的備註", None)
+
+
+@pytest.mark.parametrize("origin", [
+    ScheduleStatus.PENDING, ScheduleStatus.CONFIRMED, ScheduleStatus.RUNNING, ScheduleStatus.ERROR,
+])
+def test_open_schedule_can_still_be_cancelled(session_factory, origin):
+    """還沒結案的都能取消。「異常」也算：它沒有修復功能，取消是唯一的出路。"""
+    Session = session_factory
+    sid = _seed_confirmed(Session)
+    with Session() as db:
+        db.get(Schedule, sid).status = origin
+        db.commit()
+    client = _make_client(schedules_router, _states({"CH-01": {"status": "IDLE"}}))
+
+    resp = client.patch(f"/api/schedules/{sid}", json={"status": ScheduleStatus.CANCELLED})
+
+    assert resp.status_code == 200, resp.text
+    assert _status(Session, sid) == ScheduleStatus.CANCELLED
+
+
 def test_cancelling_future_confirmed_schedule_does_not_stop_live_device(session_factory):
     """取消同機台的未來排程，不得把目前不相干的 ad-hoc 測試送去收尾。"""
     Session = session_factory

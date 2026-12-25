@@ -319,7 +319,8 @@ export default function SchedulePage({ active, role, initConditions, onInitConds
           onMutation={refreshAfterMutation}
           onUpdated={(updated) => {
             setSchedules((prev) => prev.map((s) => s.id === updated.id ? updated : s));
-            setSelectedSchedule(updated);
+            // 回應回來之前視窗可能已經關掉，或換看別筆，不能把它又叫回來
+            setSelectedSchedule((prev) => prev?.id === updated.id ? updated : prev);
           }}
           onDeleted={(id) => {
             setSchedules((prev) => prev.filter((s) => s.id !== id));
