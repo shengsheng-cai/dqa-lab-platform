@@ -204,7 +204,7 @@ export default function ControlCenter({ role, displayName, onLogout }) {
     if (activeTab !== requestedTab) navigate("/", { replace: true });
   }, [activeTab, navigate, requestedTab]);
 
-  const { devices, devicesReady } = useDeviceWebSocket();
+  const { devices, stale, devicesReady } = useDeviceWebSocket();
   const [pendingByDevice, setPendingByDevice] = useState({});
   const pendingJsonRef = useRef(null);
   const [fixtureSummary, setFixtureSummary] = useState({});
@@ -388,6 +388,12 @@ export default function ControlCenter({ role, displayName, onLogout }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", position: "relative" }}>
       <TopBar devices={devices} fixtureSummary={fixtureSummary} displayName={displayName} role={role} onLogout={onLogout} />
+      {/* 放在每一頁都看得到的位置：頂部的台數、排程頁的設備卡用的都是同一份設備資料 */}
+      {stale && (
+        <div role="alert" style={{ flexShrink: 0, background: C.warningBg, borderBottom: `1px solid ${C.warning}`, padding: "6px 14px", fontSize: 12, color: C.warning }}>
+          ⚠ 連線中斷，設備狀態與溫度是最後一次收到的資料。正在重新連線，恢復後會自動更新
+        </div>
+      )}
       <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
         <LeftPanel
           devices={devices}

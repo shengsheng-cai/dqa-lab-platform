@@ -4,6 +4,10 @@ import api, { RESPONSE_TIMEOUT_MS, WS_BASE } from "./api";
 
 const WS_TICKET_PROTOCOL_PREFIX = "dqa-ws-ticket.";
 
+// 後端每秒送一次設備清單。超過這麼久沒收到，才算畫面上的資料是舊的：
+// 斷線後 1 秒就會重連，馬上連得回來的不用說，免得畫面閃一下。
+const STALE_AFTER_MS = 5000;
+
 const OFFLINE_DEVICES = DEVICE_IDS.map((id) => ({
   device_id: id,
   status: "OFFLINE",
@@ -12,8 +16,12 @@ const OFFLINE_DEVICES = DEVICE_IDS.map((id) => ({
 
 export function useDeviceWebSocket() {
   const [devices, setDevices] = useState(OFFLINE_DEVICES);
-  const [connected, setConnected] = useState(false);
   const [snapshotReady, setSnapshotReady] = useState(false);
+  // 畫面上的設備資料是不是舊的。看的是多久沒收到資料，不是連線開著沒有：網路突然不通時，
+  // 瀏覽器會以為連線還在，資料卻早就停了。計時從收到第一份資料才開始，
+  // 所以第一次載入再慢也不會說成斷線。
+  const [stale, setStale] = useState(false);
+  const staleTimer = useRef(null);
   const wsRef = useRef(null);
   const retryDelay = useRef(1000);
   // 每次掛載給一個編號，卸載時 +1。還在等 ticket 的請求和排隊中的重連拿舊編號一比就知道
@@ -52,8 +60,29 @@ export function useDeviceWebSocket() {
     );
     wsRef.current = ws;
 
+    // 這條連線不能用了，換一條。斷線和太久沒收到資料都會走到這裡，同一條只處理一次，
+    // 不然會排出兩個重連。
+    let abandoned = false;
+    let silenceTimer;
+    const abandon = () => {
+      if (abandoned) return;
+      abandoned = true;
+      clearTimeout(silenceTimer);
+      setSnapshotReady(false);
+      scheduleReconnect(myGeneration);
+    };
+    // 每條連線從建立起就看著，一直沒資料就換。網路不通時 onclose 可能很久才來，所以不等它。
+    // 第一筆還沒到之前等久一點，免得網路慢的人每次都在快連上時被切斷。
+    const abandonIfSilentFor = (ms) => {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => {
+        ws.close();
+        abandon();
+      }, ms);
+    };
+    abandonIfSilentFor(RESPONSE_TIMEOUT_MS);
+
     ws.onopen = () => {
-      setConnected(true);
       retryDelay.current = 1000;
     };
 
@@ -61,6 +90,10 @@ export function useDeviceWebSocket() {
       try {
         const nextDevices = JSON.parse(e.data);
         setSnapshotReady(true);
+        setStale(false);
+        clearTimeout(staleTimer.current);
+        staleTimer.current = setTimeout(() => setStale(true), STALE_AFTER_MS);
+        abandonIfSilentFor(STALE_AFTER_MS);
         if (e.data === lastJsonRef.current) return;
         lastJsonRef.current = e.data;
         setDevices(nextDevices);
@@ -69,11 +102,7 @@ export function useDeviceWebSocket() {
       }
     };
 
-    ws.onclose = () => {
-      setConnected(false);
-      setSnapshotReady(false);
-      scheduleReconnect(myGeneration);
-    };
+    ws.onclose = abandon;
 
     ws.onerror = () => {
       ws.close();
@@ -86,9 +115,10 @@ export function useDeviceWebSocket() {
     return () => {
       generation.current += 1;
       retryDelay.current = 1000;
+      clearTimeout(staleTimer.current);
       wsRef.current?.close();
     };
   }, [connect]);
 
-  return { devices, connected, devicesReady: connected && snapshotReady };
+  return { devices, stale, devicesReady: snapshotReady };
 }

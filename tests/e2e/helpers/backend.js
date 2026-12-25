@@ -136,6 +136,14 @@ export async function resetBackendWithEnv(extraEnv) {
     throw new Error(`重灌測試資料庫失敗：\n${err.stderr?.toString() || err.message}`);
   }
 
+  await startBackend(extraEnv);
+}
+
+/**
+ * 只開後端，資料庫原封不動。要測「後端斷掉又回來」時跟 stopBackend 搭配用：
+ * 重灌資料庫會連登入一起清掉，頁面會被帶回登入頁，測不到恢復後的畫面。
+ */
+export async function startBackend(extraEnv = {}) {
   const log = openSync(LOG_PATH, "a");
   child = spawn(
     PYTHON,
@@ -143,7 +151,7 @@ export async function resetBackendWithEnv(extraEnv) {
     {
       cwd: path.join(ROOT, "backend"),
       stdio: ["ignore", log, log],
-      env,
+      env: { ...BASE_ENV, ...extraEnv },
       detached: true, // 自成一個 process group，收尾時才能連子程序一起殺乾淨
     },
   );

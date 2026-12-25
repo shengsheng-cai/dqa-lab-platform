@@ -40,6 +40,9 @@ test.beforeAll(resetBackend);   // 少了這行，這個檔案會跑在上一個
 `GEMINI_API_KEY` 清掉，驗 AI 未設定時面板有沒有說出原因。`resetBackend` 刻意不收參數：
 `test.beforeAll(resetBackend)` 會把 Playwright 的 fixtures 當第一個參數傳進來。
 
+要測「後端斷掉又回來」，用 `stopBackend()` 接 `startBackend()`，後者不動資料庫。用 `resetBackend` 重開的話登入會一起被清掉，
+頁面回到登入頁，測到的就不是恢復後的畫面（`connection-lost.spec.js`）。
+
 登入用 `helpers/login.js`：管理員 `loginAsAdmin(page)`、訪客 `loginAsGuest(page)`，不要每個檔案自己填帳密。
 
 ### 已經踩過的坑，不要再踩
