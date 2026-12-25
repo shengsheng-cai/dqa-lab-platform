@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { addBlockedPeriod, BLOCKED_PERIODS_MODAL } from "../helpers/blocked-periods.js";
+import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
 test.beforeAll(resetBackend);
 
@@ -40,6 +40,24 @@ test.beforeEach(async ({ page }) => {
 });
 
 const openModal = (page) => page.getByRole("button", { name: "+ 不可用時段" }).click();
+
+/**
+ * 按「儲存變更」，等到表單收起來，也就是後端真的收下了。
+ * 看表單標題，不看按鈕：按下去的瞬間按鈕就改叫「儲存中...」，等它消失等於沒等。
+ */
+async function saveEdit(page) {
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+  await expect(modal(page).getByText("編輯時段", { exact: true })).toBeHidden();
+}
+
+/** 編輯那一筆並存檔成功，但存完的重新讀取失敗，畫面停在上次讀到的清單。 */
+async function editThenFailReread(page, reason, change) {
+  await breakListReads(page);
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await change();
+  await saveEdit(page);
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+}
 
 test("讀不到清單時說讀取失敗，按重試就讀得回來", async ({ page }) => {
   await breakListReads(page);
@@ -97,7 +115,7 @@ test("把原因刪光再儲存，原因真的清掉", async ({ page }) => {
   await addBlockedPeriod(page, { device: "CH-04", reason });
 
   await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
-  await page.getByPlaceholder("e.g. 年度校正").fill("");
+  await reasonInput(page).fill("");
   await modal(page).getByRole("button", { name: "儲存變更" }).click();
   await expect(page.getByText("已更新")).toBeVisible();
 
@@ -105,6 +123,46 @@ test("把原因刪光再儲存，原因真的清掉", async ({ page }) => {
   const row = rowOf(page, "CH-04");
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+});
+
+// 存成功但清單重讀失敗時，那一列要換成剛存好的內容，不能留著舊資料讓下一次編輯寫回去。
+test("清空原因後重新讀取失敗，再編輯時原因是空的，直接儲存也不會寫回舊原因", async ({ page }) => {
+  const reason = "E2E 不該再出現的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-01", reason });
+
+  await editThenFailReread(page, reason, () => reasonInput(page).fill(""));
+
+  const row = rowOf(page, "CH-01");
+  await row.getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue("");
+  await saveEdit(page);
+  // 等這次的重新讀取也失敗了再放行，不然它會自己讀成功，「重試」就不見了
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+
+  await restoreReadsAndRetry(page);
+  await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+});
+
+test("改了設備與時間後重新讀取失敗，再編輯時帶出的是改過的內容", async ({ page }) => {
+  const reason = "E2E 改設備與時間";
+  const nextYear = String(new Date().getFullYear() + 1);
+  const deviceSelect = modal(page).locator("select")
+    .filter({ has: page.locator("option", { hasText: "CH-02" }) });
+  const endYear = modal(page).getByRole("combobox", { name: "年", exact: true }).nth(1);
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-01", reason });
+
+  await editThenFailReread(page, reason, async () => {
+    await deviceSelect.selectOption("CH-02");
+    await endYear.selectOption(nextYear);
+  });
+
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await expect(deviceSelect).toHaveValue("CH-02");
+  await expect(endYear).toHaveValue(nextYear);
 });
 
 // 打開視窗後第一次讀取很慢，這段時間還是可以新增。新增完會再讀一次，

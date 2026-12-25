@@ -98,7 +98,10 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
         reason: form.reason.trim(),
       };
       if (editingId !== null) {
-        await api.patch(`/api/device-blocked-periods/${editingId}`, payload);
+        const { data: saved } = await api.patch(`/api/device-blocked-periods/${editingId}`, payload);
+        // 先換掉那一列，不等下面的重新讀取：重讀失敗時舊資料會留在畫面上，
+        // 再按編輯就會帶出改之前的內容，一儲存又寫回去。
+        setList((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
         showToast("已更新", "success");
       } else {
         await api.post("/api/device-blocked-periods", payload);
