@@ -490,17 +490,21 @@ def test_next_date_on_the_same_day_is_accepted(admin_client, kind, payload, fiel
     assert created[field] == "2026-03-10T00:00:00"
 
 
-def test_editing_another_field_ignores_dates_already_out_of_order(api_client):
-    """以前存進去的顛倒日期不擋別的欄位：這次沒有動日期，就不檢查日期。"""
+@pytest.mark.parametrize(("interval_days", "next_date"), [
+    pytest.param(365, datetime.datetime(2026, 3, 1), id="日期顛倒"),
+    pytest.param(-5, datetime.datetime(2027, 3, 10), id="間隔是負數"),
+])
+def test_editing_another_field_ignores_values_already_invalid(api_client, interval_days, next_date):
+    """以前存進去的顛倒日期或負數間隔不擋別的欄位：這次沒有送那一欄，就不檢查。"""
     import app.devices_maintenance as dm_module
     from app.models import DeviceCalibration
 
     with api_client(dm_module, maintenance_router, role="admin") as (client, Session):
         with Session() as db:
             db.add(DeviceCalibration(
-                id=1, device_id="CH-01", interval_days=365, result="pass", created_by="陳工",
+                id=1, device_id="CH-01", interval_days=interval_days, result="pass", created_by="陳工",
                 calibration_date=datetime.datetime(2026, 3, 10),
-                next_calibration_date=datetime.datetime(2026, 3, 1),
+                next_calibration_date=next_date,
             ))
             db.commit()
 
@@ -508,3 +512,36 @@ def test_editing_another_field_ignores_dates_already_out_of_order(api_client):
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["notes"] == "補備註"
+
+
+# ── 校驗間隔 ──────────────────────────────────────────────────────────────────
+
+INTERVAL_MESSAGE = "間隔(天)必須是大於 0 的整數"
+
+
+@pytest.mark.parametrize(("bad", "status"), [(0, 400), (-5, 400), ("三十", 422), ("30天", 422), ("", 422), (1.5, 422)])
+def test_interval_that_is_not_a_positive_integer_is_rejected(admin_client, bad, status):
+    """間隔不是大於 0 的整數，新增與編輯都要擋下，資料不變。"""
+    url = "/api/devices/CH-01/calibrations"
+
+    created_resp = admin_client.post(url, json={**CALIBRATION, "interval_days": bad})
+    assert created_resp.status_code == status, created_resp.text
+    assert admin_client.get(url).json() == []
+
+    created = _create(admin_client, "calibrations", CALIBRATION)
+    updated_resp = admin_client.put(f"{url}/{created['id']}", json={"interval_days": bad})
+    assert updated_resp.status_code == status, updated_resp.text
+    assert admin_client.get(url).json() == [created]
+
+    if status == 400:
+        assert created_resp.json()["detail"] == updated_resp.json()["detail"] == INTERVAL_MESSAGE
+
+
+def test_smallest_valid_interval_is_accepted(admin_client):
+    """1 天是最小的合格值，新增與編輯都存得進去。"""
+    created = _create(admin_client, "calibrations", {**CALIBRATION, "interval_days": 1})
+    assert created["interval_days"] == 1
+
+    url = f"/api/devices/CH-01/calibrations/{created['id']}"
+    assert admin_client.put(url, json={"interval_days": 180}).json()["interval_days"] == 180
+    assert admin_client.put(url, json={"interval_days": 1}).json()["interval_days"] == 1

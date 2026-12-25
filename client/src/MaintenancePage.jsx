@@ -17,6 +17,7 @@ import {
   toDateOnlyInput,
   toLocalDateTimeInput,
 } from "./utils/maintenance";
+import { isPositiveInteger } from "./utils/validation";
 import { C } from "./styles/theme";
 import { btnRowDanger, btnRowAction, btnSecondary, rowActions } from "./styles/common";
 import { describeLoadError } from "./utils/loadError";
@@ -166,6 +167,11 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     for (const [field, label] of requiredFields) {
       if (!form[field]?.trim()) { showToast(`${label} 為必填`, "error"); return; }
     }
+    // 不能用 parseInt 讀：「30天」會被讀成 30，打錯的內容就這樣存進去
+    if (modalType === "calibrations" && !isPositiveInteger(form.interval_days)) {
+      showToast("間隔(天)必須是大於 0 的整數", "error");
+      return;
+    }
     // 只比日期：維護日期帶時分，下次日期只有日期，同一天可以存
     const [dateField, dateLabel] = requiredFields[0];
     const nextDate = form[`next_${dateField}`];
@@ -186,11 +192,11 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       if (modalType === "calibrations") {
         payload.calibration_date = dateOnlyToApi(payload.calibration_date);
         payload.next_calibration_date = dateOnlyToApi(payload.next_calibration_date);
+        payload.interval_days = Number(payload.interval_days);
       } else {
         payload.maintenance_date = localDateTimeToApi(payload.maintenance_date);
         payload.next_maintenance_date = dateOnlyToApi(payload.next_maintenance_date);
       }
-      if (modalType === "calibrations") payload.interval_days = parseInt(payload.interval_days) || 365;
 
       if (editItem) {
         if (modalType === "calibrations") await api.put(`/api/devices/${selectedDevice}/calibrations/${editItem.id}`, payload);
@@ -377,7 +383,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
               <>
                 <DateFieldRow label="校驗日期" value={form.calibration_date} onChange={v => setForm(f => ({ ...f, calibration_date: v }))} />
                 <DateFieldRow label="下次校驗日期" value={form.next_calibration_date} onChange={v => setForm(f => ({ ...f, next_calibration_date: v }))} />
-                <FieldRow label="間隔(天)" value={form.interval_days} onChange={v => setForm(f => ({ ...f, interval_days: v }))} placeholder="365" />
+                <FieldRow label="間隔(天) *" value={form.interval_days} onChange={v => setForm(f => ({ ...f, interval_days: v }))} placeholder="365" />
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <label style={{ fontSize: 11, color: C.textMuted }}>結果</label>
                   <select value={form.result} onChange={e => setForm(f => ({ ...f, result: e.target.value }))} style={{ background: C.bg, border: `1px solid ${C.border}`, borderRadius: 5, color: C.textPrimary, padding: "5px 8px", fontSize: 12 }}>

@@ -108,3 +108,30 @@ for (const form of FORMS) {
     });
   }
 }
+
+// 以前打文字、填 0 或留白會變成 365 存進去，-5 照存，「30天」存成 30，畫面都說成功。
+// 天數各用一個種子資料沒有的數字，表格裡看到的才確定是這次存的
+for (const [action, success, days] of [["新增", "新增成功", "181"], ["編輯", "更新成功", "182"]]) {
+  test(`${action}校驗紀錄：間隔不是大於 0 的整數就擋下，改對才存`, async ({ page }) => {
+    const writes = recordWrites(page);
+    const dialog = await openForm(page, FORMS[0], action);
+    const interval = dialog.getByPlaceholder("365", { exact: true });
+    const message = page.getByText("間隔(天)必須是大於 0 的整數", { exact: true });
+    await expect(dialog.getByText("間隔(天) *", { exact: true })).toBeVisible();
+
+    for (const bad of ["三十", "30天", "0", "-5", "1.5", "", "   "]) {
+      await interval.fill(bad);
+      await save(dialog);
+      await expect(message).toBeVisible();
+      await page.getByRole("button", { name: "關閉通知" }).click();
+      await expect(message).toHaveCount(0);
+    }
+    await expect(dialog).toBeVisible();
+    expect(writes).toEqual([]);
+
+    await interval.fill(days);
+    await save(dialog);
+    await expect(page.getByText(success, { exact: true })).toBeVisible();
+    await expect(page.getByRole("cell", { name: `${days}天`, exact: true })).toBeVisible();
+  });
+}

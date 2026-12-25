@@ -91,6 +91,12 @@ def _require_text(value: Optional[str], label: str) -> None:
         raise HTTPException(status_code=400, detail=f"{label} 為必填")
 
 
+def _require_interval(days: Optional[int]) -> None:
+    """間隔要大於 0。None 代表更新時沒有要改這一欄。文字與小數由欄位型別先擋（422）。"""
+    if days is not None and days <= 0:
+        raise HTTPException(status_code=400, detail="間隔(天)必須是大於 0 的整數")
+
+
 def _require_date_order(this_date: datetime.datetime, next_date: Optional[datetime.datetime], label: str) -> None:
     """下次日期不能早於這次日期，同一天可以。
 
@@ -121,6 +127,7 @@ def list_calibrations(device_id: str):
 def create_calibration(device_id: str, body: CalibrationCreate, request: Request, _: None = Depends(require_admin)):
     u = current_user(request)
     _require_text(body.created_by, "建立人")
+    _require_interval(body.interval_days)
     with SessionLocal() as db:
         cal = DeviceCalibration(
             device_id=device_id,
@@ -150,6 +157,7 @@ def update_calibration(
 ):
     u = current_user(request)
     _require_text(body.created_by, "建立人")
+    _require_interval(body.interval_days)
     with SessionLocal() as db:
         cal = (
             db.query(DeviceCalibration)
