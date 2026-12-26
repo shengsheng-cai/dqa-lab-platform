@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
+import { apiAs } from "../helpers/api.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
 test.beforeAll(resetBackend);
@@ -11,8 +12,10 @@ test.beforeAll(resetBackend);
 
 const SEEDED_REASON = "冷凍壓縮機例行保養（每年一次）";
 const LIST_PATH = "**/api/device-blocked-periods";
+const ITEM_PATH = "**/api/device-blocked-periods/*";
 const EMPTY_TEXT = "目前無不可用時段";
 const STALE_TEXT = "以下為上次讀到的資料";
+const MAYBE_SAVED_TEXT = "可能已經存好";
 
 const modal = (page) => page.getByRole("dialog", { name: BLOCKED_PERIODS_MODAL });
 const rowOf = (page, reason) => modal(page).getByRole("row").filter({ hasText: reason });
@@ -20,6 +23,13 @@ const rowOf = (page, reason) => modal(page).getByRole("row").filter({ hasText: r
 /** 只讓「讀清單」失敗，新增走同一個網址，照樣送到後端。 */
 const breakListReads = (page) => page.route(LIST_PATH, (route) =>
   (route.request().method() === "GET" ? route.abort() : route.continue()));
+
+/** 寫入照樣送到後端、也真的存好了，只是回應沒有傳回畫面。 */
+const loseWriteResponse = (page, path, method) => page.route(path, async (route) => {
+  if (route.request().method() !== method) return route.fallback();
+  expect((await route.fetch()).ok()).toBe(true);
+  return route.abort();
+});
 
 /** 讓讀清單恢復正常，再按重試。 */
 async function restoreReadsAndRetry(page) {
@@ -163,6 +173,59 @@ test("改了設備與時間後重新讀取失敗，再編輯時帶出的是改�
   await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
   await expect(deviceSelect).toHaveValue("CH-02");
   await expect(endYear).toHaveValue(nextYear);
+});
+
+// 後端存好了、回應卻在路上斷掉：畫面不知道有沒有存成功，就不能說失敗，
+// 也不能留著舊清單，讓下一次編輯把舊內容寫回去。
+test("編輯存好了但回應斷掉時，說可能已經存好，再編輯時原因是空的", async ({ page }) => {
+  const reason = "E2E 回應斷掉前的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-03", reason });
+  await loseWriteResponse(page, ITEM_PATH, "PATCH");
+
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await reasonInput(page).fill("");
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+
+  await expect(modal(page).getByText(MAYBE_SAVED_TEXT)).toBeVisible();
+  await expectNotSaid(page, "操作失敗");
+
+  // CH-03 本來就有一筆示範資料，要排除掉才認得出剛改的那一列
+  const row = rowOf(page, "CH-03").filter({ hasNotText: SEEDED_REASON });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+  await row.getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue("");
+});
+
+test("新增存好了但回應斷掉時，說可能已經存好，清單看得到那一筆", async ({ page }) => {
+  const reason = "E2E 新增後回應斷掉";
+  await openModal(page);
+  await loseWriteResponse(page, LIST_PATH, "POST");
+
+  await modal(page).getByRole("button", { name: "+ 新增" }).click();
+  await reasonInput(page).fill(reason);
+  await modal(page).getByRole("button", { name: "新增", exact: true }).click();
+
+  await expect(modal(page).getByText(MAYBE_SAVED_TEXT)).toBeVisible();
+  await expectNotSaid(page, "操作失敗");
+  await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
+test("後端明確拒絕編輯時，照樣說出原因，不說可能已經存好", async ({ page }) => {
+  const reason = "E2E 編輯途中被刪掉";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-03", reason });
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+
+  // 編輯到一半，別人把那一筆刪掉，後端會回「找不到」
+  const api = await apiAs(page);
+  const { id } = (await api("GET", "/api/device-blocked-periods")).find((p) => p.reason === reason);
+  await api("DELETE", `/api/device-blocked-periods/${id}`);
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+
+  await expect(modal(page).getByText("找不到")).toBeVisible();
+  await expectNotSaid(page, MAYBE_SAVED_TEXT);
 });
 
 // 打開視窗後第一次讀取很慢，這段時間還是可以新增。新增完會再讀一次，

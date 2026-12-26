@@ -111,9 +111,19 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
       setEditingId(null);
       await Promise.all([fetchList(), onChanged()]);
     } catch (e) {
-      const msg = e.response?.data?.detail || "操作失敗";
+      // 沒收到回應時可能已經存好，說「操作失敗」會讓人再送一次。
+      // 清單也要重讀，不然再按編輯會帶出存檔前的內容；不等它讀完，表單才不會卡在「儲存中」。
+      if (!e.response) {
+        const maybeSaved = "沒有收到伺服器回應，可能已經存好了；請等清單更新後，再決定要不要重送";
+        setError(maybeSaved);
+        showToast(maybeSaved, "error", 8000);
+        fetchList();
+        onChanged();
+        return;
+      }
+      const msg = e.response.data?.detail || "操作失敗";
       setError(msg);
-      showToast(msg, "error", 4000, e.response?.data?.hint);
+      showToast(msg, "error", 4000, e.response.data?.hint);
     } finally {
       setSaving(false);
     }
