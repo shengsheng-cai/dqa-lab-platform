@@ -4,6 +4,7 @@ T-15: fixtures API 補充測試
 - update_inventory：負數盤點擋下、歸零合法；有借出或預約在外時不收盤點
 - 更正舊盤點：只補差額，盤點之後的到貨、遺失、重新盤點都不會被蓋掉
 - 整批盤點：全部存或全部不存，失敗時說出是哪一種治具
+- 改數字或刪除盤點紀錄：一定要填原因，事後查得到改了什麼、刪了什麼
 - 已刪除的治具：不能再盤、不能更正舊盤點，但舊盤點紀錄仍刪得掉
 - create_loan：借用人指到不存在的帳號要被擋
 - 保管人只能從 PATCH /{id}/keeper 設定，編輯治具碰不到它
@@ -15,7 +16,7 @@ import pytest
 from app.fixture_lifecycle import adjust_fixture_quantity
 from app.fixtures import router as fixtures_router
 from app.models import (
-    AuditLog, Fixture, FixtureInventoryLog, FixtureLoan, PurchaseOrder,
+    AuditLog, Fixture, FixtureInventoryLog, FixtureInventoryLogEdit, FixtureLoan, PurchaseOrder,
     Schedule, ScheduleFixture, ScheduleStatus, User,
 )
 from app.utils import _now_utc_naive
@@ -341,8 +342,15 @@ def _count(client, fixture_id: int, quantity: int) -> int:
     return resp.json()["id"]
 
 
-def _correct(client, log_id: int, quantity: int):
-    return client.patch(f"/api/fixtures/inventory-logs/{log_id}?actual_quantity={quantity}")
+def _correct(client, log_id: int, quantity: int, reason: str = "數錯了"):
+    return client.patch(
+        f"/api/fixtures/inventory-logs/{log_id}",
+        params={"actual_quantity": quantity, "reason": reason},
+    )
+
+
+def _delete_log(client, log_id: int, reason: str = "重複盤點"):
+    return client.delete(f"/api/fixtures/inventory-logs/{log_id}", params={"reason": reason})
 
 
 def _change_stock(Session, fixture_id: int, delta: int) -> None:
@@ -485,19 +493,21 @@ def test_correcting_count_can_restore_shrunk_total_while_units_are_out(admin_cli
 # ---------- 整批盤點：全部存或全部不存 ----------
 
 
-def _batch(client, counts=(), corrections=(), deletions=()):
+def _batch(client, counts=(), corrections=(), deletions=(), reason="數錯了"):
     return client.post("/api/fixtures/inventory-logs/batch", json={
         "counts": [{"fixture_id": f, "actual_quantity": q} for f, q in counts],
         "corrections": [
-            {"log_id": log_id, "fixture_id": f, "actual_quantity": q}
+            {"log_id": log_id, "fixture_id": f, "actual_quantity": q, "reason": reason}
             for log_id, f, q in corrections
         ],
-        "deletions": [{"log_id": log_id, "fixture_id": f} for log_id, f in deletions],
+        "deletions": [
+            {"log_id": log_id, "fixture_id": f, "reason": reason} for log_id, f in deletions
+        ],
     })
 
 
 def _snapshot(Session) -> dict:
-    """庫存、盤點紀錄、稽核三份一起比：任何一份留下半套都算沒有整批退回。"""
+    """庫存、盤點紀錄、修改紀錄、稽核四份一起比：任何一份留下半套都算沒有整批退回。"""
     with Session() as db:
         return {
             "stock": {f.id: f.total_quantity for f in db.query(Fixture)},
@@ -505,6 +515,7 @@ def _snapshot(Session) -> dict:
                 log.id: (log.fixture_id, log.counted_quantity, log.difference)
                 for log in db.query(FixtureInventoryLog)
             },
+            "edits": db.query(FixtureInventoryLogEdit).count(),
             "audits": db.query(AuditLog).count(),
         }
 
@@ -591,7 +602,7 @@ def test_batch_skips_records_someone_else_already_deleted(admin_client):
     client, Session = admin_client
     fixture_id = _seed_plain_fixture(Session, total_quantity=5)
     gone, still_there = _count(client, fixture_id, 5), _count(client, fixture_id, 5)
-    client.delete(f"/api/fixtures/inventory-logs/{gone}")
+    _delete_log(client, gone)
 
     resp = _batch(client, deletions=[(gone, fixture_id), (still_there, fixture_id)])
 
@@ -605,7 +616,7 @@ def test_batch_correcting_a_deleted_record_names_the_fixture(admin_client):
     client, Session = admin_client
     fixture_id, other = (_seed_plain_fixture(Session, total_quantity=5) for _ in range(2))
     gone, other_log = _count(client, fixture_id, 5), _count(client, other, 5)
-    client.delete(f"/api/fixtures/inventory-logs/{gone}")
+    _delete_log(client, gone)
     before = _snapshot(Session)
 
     resp = _batch(client, corrections=[(other_log, other, 6), (gone, fixture_id, 6)])
@@ -623,7 +634,7 @@ def test_batch_leaves_another_fixture_that_reused_the_id_alone(admin_client, act
     client, Session = admin_client
     fixture_id, other = (_seed_plain_fixture(Session, total_quantity=5) for _ in range(2))
     gone = _count(client, fixture_id, 5)
-    client.delete(f"/api/fixtures/inventory-logs/{gone}")
+    _delete_log(client, gone)
     assert _count(client, other, 5) == gone  # 編號真的被重複使用，這條才有意義
     before = _snapshot(Session)
 
@@ -660,6 +671,129 @@ def test_batch_count_of_unknown_fixture_saves_nothing(admin_client):
 
     assert resp.status_code == 404
     assert "9999" in resp.json()["detail"]
+    assert _snapshot(Session) == before
+
+
+# ---------- 改數字或刪除都要留原因 ----------
+
+
+@pytest.mark.parametrize("reason", ["", "   ", None])
+@pytest.mark.parametrize("action", ["更正", "刪除"])
+@pytest.mark.parametrize("batch", [True, False])
+def test_changing_a_count_without_a_reason_saves_nothing(admin_client, batch, action, reason):
+    """沒填、只填空格、整個欄位沒送都一樣擋下；整批時連同時送的新盤點也不能存。"""
+    client, Session = admin_client
+    fixture_id, other = (_seed_plain_fixture(Session, total_quantity=5) for _ in range(2))
+    log_id = _count(client, fixture_id, 5)
+    before = _snapshot(Session)
+    extra = {} if reason is None else {"reason": reason}
+
+    if batch:
+        ref = {"log_id": log_id, "fixture_id": fixture_id, **extra}
+        changes = (
+            {"corrections": [{**ref, "actual_quantity": 6}]} if action == "更正"
+            else {"deletions": [ref]}
+        )
+        resp = client.post("/api/fixtures/inventory-logs/batch", json={
+            "counts": [{"fixture_id": other, "actual_quantity": 3}], **changes,
+        })
+    else:
+        url = f"/api/fixtures/inventory-logs/{log_id}"
+        resp = (
+            client.patch(url, params={"actual_quantity": 6, **extra}) if action == "更正"
+            else client.delete(url, params=extra)
+        )
+
+    assert resp.status_code == 400, resp.text
+    assert "USB — Desktop" in resp.json()["detail"]
+    assert "原因" in resp.json()["detail"]
+    assert _snapshot(Session) == before
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_every_correction_stays_visible_on_the_record(api_client, batch):
+    """同一筆改兩次，兩次的原本幾、改成幾、誰、什麼時候、為什麼都查得到，順序照發生先後。"""
+    import app.fixtures as fixtures_module
+    with api_client(fixtures_module, fixtures_router, username="wang") as (client, Session):
+        fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+        log_id, untouched = _count(client, fixture_id, 5), _count(client, fixture_id, 5)
+
+        for quantity, reason in ((6, " 漏數一件 "), (4, "拿到別種的")):
+            if batch:
+                resp = _batch(client, corrections=[(log_id, fixture_id, quantity)], reason=reason)
+            else:
+                resp = _correct(client, log_id, quantity, reason)
+            assert resp.status_code == 200, resp.text
+        returned = resp.json()["corrected"][0]["edits"] if batch else resp.json()["edits"]
+
+        listed = {
+            log["id"]: log["edits"] for log in client.get("/api/fixtures/inventory-logs").json()
+        }
+        with Session() as db:
+            audits = [
+                a.detail
+                for a in db.query(AuditLog).filter(AuditLog.action == "INVENTORY_LOG_UPDATE")
+            ]
+
+    assert listed[untouched] == []
+    # 畫面存完直接換上回應裡的內容，所以回應要跟重新讀到的一樣
+    assert returned == listed[log_id]
+    assert [
+        (e["old_quantity"], e["new_quantity"], e["edited_by"], e["reason"]) for e in listed[log_id]
+    ] == [(5, 6, "wang", "漏數一件"), (6, 4, "wang", "拿到別種的")]
+    assert all(e["edited_at"] for e in listed[log_id])
+    assert "原因：漏數一件" in audits[0] and "原因：拿到別種的" in audits[1]
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_deleting_a_count_records_what_was_deleted_and_why(admin_client, batch):
+    """紀錄刪掉後只剩稽核日誌可查，所以那裡要寫出哪種治具、盤到幾、為什麼刪。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 7)
+    _correct(client, log_id, 8)
+
+    if batch:
+        resp = _batch(client, deletions=[(log_id, fixture_id)], reason=" 盤錯治具 ")
+    else:
+        resp = _delete_log(client, log_id, " 盤錯治具 ")
+
+    assert resp.status_code == 200, resp.text
+    with Session() as db:
+        detail = db.query(AuditLog).filter(AuditLog.action == "INVENTORY_LOG_DELETE").one().detail
+        assert db.query(FixtureInventoryLogEdit).count() == 0
+    assert "USB — Desktop" in detail
+    assert "盤到 8" in detail
+    assert detail.endswith("原因：盤錯治具")
+
+
+def test_new_record_reusing_a_deleted_id_starts_without_history(admin_client):
+    """SQLite 會把刪掉的編號發給下一筆；修改紀錄沒跟著刪的話，會掛到別種治具剛盤的那筆上。"""
+    client, Session = admin_client
+    fixture_id, other = (_seed_plain_fixture(Session, total_quantity=5) for _ in range(2))
+    gone = _count(client, fixture_id, 5)
+    _correct(client, gone, 6)
+    _delete_log(client, gone)
+
+    assert _count(client, other, 5) == gone  # 編號真的被重複使用，這條才有意義
+
+    assert client.get("/api/fixtures/inventory-logs").json()[0]["edits"] == []
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_sending_the_same_count_needs_no_reason_and_leaves_no_trace(admin_client, batch):
+    """數字沒變就不算修改：不用填原因，也不能多出一筆「5 → 5」。"""
+    client, Session = admin_client
+    fixture_id = _seed_plain_fixture(Session, total_quantity=5)
+    log_id = _count(client, fixture_id, 5)
+    before = _snapshot(Session)
+
+    if batch:
+        resp = _batch(client, corrections=[(log_id, fixture_id, 5)], reason="")
+    else:
+        resp = _correct(client, log_id, 5, "")
+
+    assert resp.status_code == 200, resp.text
     assert _snapshot(Session) == before
 
 
@@ -727,7 +861,7 @@ def test_records_of_a_deleted_fixture_can_still_be_deleted(admin_client, batch):
     if batch:
         resp = _batch(client, deletions=[(log_id, fixture_id)])
     else:
-        resp = client.delete(f"/api/fixtures/inventory-logs/{log_id}")
+        resp = _delete_log(client, log_id)
 
     assert resp.status_code == 200, resp.text
     assert _snapshot(Session)["logs"] == {}

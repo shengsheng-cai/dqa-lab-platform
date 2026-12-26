@@ -193,6 +193,29 @@ class FixtureInventoryLog(Base):
     counted_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
 
+class FixtureInventoryLogEdit(Base):
+    """盤點數字每改一次留一筆：原本幾、改成幾、誰、什麼時候、為什麼。
+
+    盤點紀錄刪掉時這裡一定要跟著刪：SQLite 會把刪掉的編號發給下一筆盤點，
+    留著的話，舊的修改紀錄會掛到別種治具剛盤的那筆上。刪除後要查，看稽核日誌。
+    """
+
+    __tablename__ = "fixture_inventory_log_edits"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    log_id: Mapped[int] = mapped_column(
+        ForeignKey("fixture_inventory_logs.id", ondelete="CASCADE"),
+        index=True,
+    )
+    old_quantity: Mapped[int] = mapped_column(Integer)
+    new_quantity: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    edited_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    edited_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=_utcnow
+    )
+
+
 # ---------- 治具借出紀錄 ----------
 class FixtureLoan(Base):
     __tablename__ = "fixture_loans"

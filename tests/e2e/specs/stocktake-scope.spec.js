@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { openLatestBatch } from "../helpers/stocktake.js";
+import { fillReason, openLatestBatch } from "../helpers/stocktake.js";
 
 // 每個測試檔跑之前把後端重來一次，跟其他檔案的狀態完全切開
 test.beforeAll(resetBackend);
@@ -94,7 +94,9 @@ test("更正舊盤點只補差額，並寫出庫存從幾變幾", async ({ page 
   await openLatestBatchForEdit(page);
 
   await page.getByRole("row").filter({ hasText: "USB-A" }).getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   await page.getByRole("row").filter({ hasText: "RJ45" }).getByRole("button", { name: "刪除" }).click();
+  await fillReason(page, "RJ45 1GbE", "刪除", "盤錯治具");
   await page.getByRole("button", { name: "儲存", exact: true }).click();
 
   await expect(page.getByText("USB-A Type-A 2.0 庫存 6 → 7")).toBeVisible();
@@ -113,6 +115,8 @@ test("更正盤點有一筆被擋時全部不存，填的數字還在，改好�
   const m2Box = page.getByRole("row").filter({ hasText: "M.2" }).getByRole("spinbutton");
   await pcieBox.fill("2");
   await m2Box.fill("0");
+  await fillReason(page, "PCIe x4 Half-Height", "修改", "漏數一件");
+  await fillReason(page, "M.2 2280", "修改", "數錯了");
   await page.getByRole("button", { name: "儲存", exact: true }).click();
 
   await expect(page.getByText(/M\.2 — 2280 .*件借出或預約在外/)).toBeVisible();

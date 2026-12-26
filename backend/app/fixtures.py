@@ -1,5 +1,6 @@
 import datetime
 import re
+from collections import defaultdict
 from typing import Optional, List
 from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,6 +10,7 @@ from .models import (
     Fixture,
     FixtureLoan,
     FixtureInventoryLog,
+    FixtureInventoryLogEdit,
     PurchaseOrder,
     Schedule,
     ScheduleFixture,
@@ -93,6 +95,8 @@ class InventoryLogRef(BaseModel):
     # 畫面上那筆可能已經被別人刪掉：編號會發給下一筆，要靠治具認出不是同一筆，
     # 錯誤訊息也只剩這個欄位說得出是哪一種
     fixture_id: int
+    # 不設成必填：沒送跟只填空格一起由 fixture_lifecycle 擋，那裡才說得出是哪一種治具缺原因
+    reason: str = ""
 
 
 class InventoryCorrectionItem(InventoryLogRef):
@@ -304,7 +308,29 @@ def get_interface_types():
         return sorted([r[0] for r in rows if r[0]])
 
 
-def _inventory_log_to_out(log: FixtureInventoryLog, fixture: Optional[Fixture]) -> dict:
+def _inventory_log_edits_map(db, log_ids) -> dict[int, list[dict]]:
+    """每筆盤點被改過的紀錄，照發生先後排；沒改過的拿到空清單。"""
+    edits: dict[int, list[dict]] = defaultdict(list)
+    rows = (
+        db.query(FixtureInventoryLogEdit)
+        .filter(FixtureInventoryLogEdit.log_id.in_(log_ids))
+        .order_by(FixtureInventoryLogEdit.id)
+    )
+    for edit in rows:
+        edits[edit.log_id].append({
+            "id": edit.id,
+            "old_quantity": edit.old_quantity,
+            "new_quantity": edit.new_quantity,
+            "reason": edit.reason,
+            "edited_by": edit.edited_by,
+            "edited_at": edit.edited_at.isoformat(),
+        })
+    return edits
+
+
+def _inventory_log_to_out(
+    log: FixtureInventoryLog, fixture: Optional[Fixture], edits: list[dict]
+) -> dict:
     return {
         "id": log.id,
         "fixture_id": log.fixture_id,
@@ -315,10 +341,13 @@ def _inventory_log_to_out(log: FixtureInventoryLog, fixture: Optional[Fixture]) 
         "difference": log.difference,
         "counted_at": log.counted_at.isoformat() if log.counted_at else None,
         "counted_by": log.counted_by,
+        "edits": edits,
     }
 
 
-def _correction_to_out(log: FixtureInventoryLog, result: CountCorrection) -> dict:
+def _correction_to_out(
+    log: FixtureInventoryLog, result: CountCorrection, edits: list[dict]
+) -> dict:
     return {
         "id": log.id,
         "counted_quantity": log.counted_quantity,
@@ -326,6 +355,7 @@ def _correction_to_out(log: FixtureInventoryLog, result: CountCorrection) -> dic
         "stock_before": result.stock_before,
         "stock_after": result.stock_after,
         "recounted_later": result.recounted_later,
+        "edits": edits,
     }
 
 
@@ -341,8 +371,10 @@ def save_inventory_batch(body: InventoryBatch, request: Request, _: None = Depen
         acquire_fixture_allocation_lock(db)
         result = apply_inventory_batch(
             db,
-            corrections=[(i.log_id, i.fixture_id, i.actual_quantity) for i in body.corrections],
-            deletions=[(i.log_id, i.fixture_id) for i in body.deletions],
+            corrections=[
+                (i.log_id, i.fixture_id, i.actual_quantity, i.reason) for i in body.corrections
+            ],
+            deletions=[(i.log_id, i.fixture_id, i.reason) for i in body.deletions],
             counts=[(i.fixture_id, i.actual_quantity) for i in body.counts],
             user_id=u.user_id,
             counted_by=u.username,
@@ -350,17 +382,27 @@ def save_inventory_batch(body: InventoryBatch, request: Request, _: None = Depen
         )
         # commit 之後每一筆都會重新讀一次資料庫，所以先 flush 拿到編號與時間、組好回應再 commit
         db.flush()
+        edits = _inventory_log_edits_map(db, [log.id for log, _ in result.corrected])
         response = {
-            "corrected": [_correction_to_out(log, correction) for log, correction in result.corrected],
+            "corrected": [
+                _correction_to_out(log, correction, edits[log.id])
+                for log, correction in result.corrected
+            ],
             "deleted": result.deleted,
-            "created": [_inventory_log_to_out(log, fixture) for log, fixture in result.created],
+            "created": [_inventory_log_to_out(log, fixture, []) for log, fixture in result.created],
         }
         db.commit()
         return response
 
 
 @router.patch("/inventory-logs/{log_id}")
-def patch_inventory_log(log_id: int, actual_quantity: int, request: Request, _: None = Depends(require_admin)):
+def patch_inventory_log(
+    log_id: int,
+    actual_quantity: int,
+    request: Request,
+    reason: str = "",
+    _: None = Depends(require_admin),
+):
     u = current_user(request)
     with SessionLocal() as db:
         # 差額要加在最新的庫存上，也要對得上當下的借出數，所以讀之前先擋住同時進行的借出
@@ -375,14 +417,20 @@ def patch_inventory_log(log_id: int, actual_quantity: int, request: Request, _: 
         f = db.query(Fixture).filter(Fixture.id == log.fixture_id).first()
         if not f:
             raise HTTPException(status_code=404, detail="治具不存在")
-        result = update_inventory_log_count(db, f, log, actual_quantity, u.user_id, u.role)
-        response = _correction_to_out(log, result)
+        result = update_inventory_log_count(
+            db, f, log, actual_quantity, reason, u.user_id, u.username, u.role
+        )
+        db.flush()
+        edits = _inventory_log_edits_map(db, [log.id])
+        response = _correction_to_out(log, result, edits[log.id])
         db.commit()
         return response
 
 
 @router.delete("/inventory-logs/{log_id}")
-def delete_inventory_log(log_id: int, request: Request, _: None = Depends(require_admin)):
+def delete_inventory_log(
+    log_id: int, request: Request, reason: str = "", _: None = Depends(require_admin)
+):
     u = current_user(request)
     with SessionLocal() as db:
         log = (
@@ -392,7 +440,8 @@ def delete_inventory_log(log_id: int, request: Request, _: None = Depends(requir
         )
         if not log:
             raise HTTPException(status_code=404, detail="盤點紀錄不存在")
-        _delete_inventory_log(db, log, u.user_id, u.role)
+        fixture = db.get(Fixture, log.fixture_id)
+        _delete_inventory_log(db, fixture, log, reason, u.user_id, u.role)
         db.commit()
         return {"status": "deleted"}
 
@@ -415,7 +464,7 @@ def create_inventory_log(fixture_id: int, actual_quantity: int, request: Request
         )
         db.commit()
         db.refresh(log)
-        return _inventory_log_to_out(log, f)
+        return _inventory_log_to_out(log, f, [])
 
 
 @router.get("/inventory-logs")
@@ -428,7 +477,11 @@ def list_inventory_logs(fixture_id: Optional[int] = None):
             q = q.filter(FixtureInventoryLog.fixture_id == fixture_id)
         logs = q.limit(200).all()
         fixtures = _fetch_fixtures_map(db, {log.fixture_id for log in logs})
-        return [_inventory_log_to_out(log, fixtures.get(log.fixture_id)) for log in logs]
+        edits = _inventory_log_edits_map(db, [log.id for log in logs])
+        return [
+            _inventory_log_to_out(log, fixtures.get(log.fixture_id), edits[log.id])
+            for log in logs
+        ]
 
 
 @router.get("/{fixture_id}")

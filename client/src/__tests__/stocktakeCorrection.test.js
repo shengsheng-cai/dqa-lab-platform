@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { describeStocktakeCorrection, invalidCountMessage, stocktakeFailureHint } from "../utils/stocktakeCorrection";
+import { describeStocktakeCorrection, invalidCountMessage, missingReasonMessage, stocktakeFailureHint } from "../utils/stocktakeCorrection";
 
 describe("describeStocktakeCorrection", () => {
   it("寫出庫存從幾變幾", () => {
@@ -19,6 +19,13 @@ describe("invalidCountMessage", () => {
   it("每一種沒填好的都寫出來", () => {
     expect(invalidCountMessage(["HDMI 2.1", "USB Desktop"]))
       .toBe("盤點數量必須是 0 以上的整數：HDMI 2.1、USB Desktop");
+  });
+});
+
+describe("missingReasonMessage", () => {
+  it("每一種缺原因的都寫出來", () => {
+    expect(missingReasonMessage(["HDMI 2.1", "USB Desktop"]))
+      .toBe("還沒填修改或刪除的原因：HDMI 2.1、USB Desktop");
   });
 });
 

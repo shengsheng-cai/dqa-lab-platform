@@ -158,7 +158,8 @@ export default function AuditLog({ active }) {
                   <td style={{ padding: "5px 8px", color: "#8b949e", whiteSpace: "nowrap" }}>
                     {ENTITY_LABELS[log.entity_type] || log.entity_type} #{log.entity_id}
                   </td>
-                  <td style={{ padding: "5px 8px", color: "#8b949e", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {/* 說明要整段看得到：刪除盤點的原因寫在最後面，而紀錄刪掉後只剩這裡查得到 */}
+                  <td style={{ padding: "5px 8px", color: "#8b949e", maxWidth: 260, overflowWrap: "anywhere" }}>
                     {log.detail || "—"}
                   </td>
                 </tr>

@@ -21,7 +21,13 @@ from sqlalchemy import func
 from sqlalchemy.exc import OperationalError
 
 from .audit_log import log_audit
-from .models import Fixture, FixtureInventoryLog, FixtureLoan, ReturnCondition
+from .models import (
+    Fixture,
+    FixtureInventoryLog,
+    FixtureInventoryLogEdit,
+    FixtureLoan,
+    ReturnCondition,
+)
 
 LOAN_RESERVED = "reserved"
 LOAN_LOANED = "loaned"
@@ -221,6 +227,17 @@ def record_inventory_count(
     return log, previous, difference
 
 
+def _require_reason(reason: str, fixture: Fixture, action: str) -> str:
+    """HTTP route guard：改或刪盤點紀錄一定要說明原因，只填空格不算；回傳去掉頭尾空白的原因。"""
+    reason = reason.strip()
+    if not reason:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{action} {_fixture_name(fixture)} 的盤點紀錄要填原因",
+        )
+    return reason
+
+
 @dataclass(frozen=True)
 class CountCorrection:
     """更正一筆盤點之後的結果，讓呼叫端講得出庫存有沒有動、從幾變幾。"""
@@ -235,13 +252,16 @@ def update_inventory_log_count(
     fixture: Fixture,
     log: FixtureInventoryLog,
     actual_quantity: int,
+    reason: str,
     user_id,
+    edited_by,
     role,
 ) -> CountCorrection:
-    """更正既有盤點紀錄並寫 audit，庫存只補「更正後 − 原本數到」的差額；不 commit。
+    """更正既有盤點紀錄、留下修改紀錄並寫 audit，庫存只補「更正後 − 原本數到」的差額；不 commit。
 
     不能直接把庫存設成更正後的數字：盤點之後可能又到貨或遺失，直接覆寫會把那些變動蓋掉。
     後來又盤過一次的，庫存已經以那次為準，這裡只改紀錄。
+    數字沒變就不算修改：不用填原因，也不留任何紀錄。
     """
     _assert_fixture_not_deleted(fixture)
     require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
@@ -257,11 +277,21 @@ def update_inventory_log_count(
     before = fixture.total_quantity
     previous_count = log.counted_quantity
     delta = actual_quantity - previous_count
-    if delta and not recounted_later:
+    if not delta:
+        return CountCorrection(before, before, recounted_later)
+    reason = _require_reason(reason, fixture, "修改")
+    if not recounted_later:
         _assert_correction_covers_units_out(db, fixture, before + delta)
         adjust_fixture_quantity(fixture, delta)
     log.counted_quantity = actual_quantity
     log.difference = actual_quantity - log.previous_quantity
+    db.add(FixtureInventoryLogEdit(
+        log_id=log.id,
+        old_quantity=previous_count,
+        new_quantity=actual_quantity,
+        reason=reason,
+        edited_by=edited_by,
+    ))
     stock_note = (
         "之後又盤過，庫存不動"
         if recounted_later
@@ -274,13 +304,19 @@ def update_inventory_log_count(
         "INVENTORY_LOG_UPDATE",
         "fixture",
         fixture.id,
-        f"修改盤點紀錄 #{log.id}：{previous_count} → {actual_quantity}（{stock_note}）",
+        f"修改盤點紀錄 #{log.id}：{previous_count} → {actual_quantity}（{stock_note}），原因：{reason}",
     )
     return CountCorrection(before, fixture.total_quantity, recounted_later)
 
 
-def delete_inventory_log(db, log: FixtureInventoryLog, user_id, role) -> None:
-    """刪除盤點紀錄並寫 audit，庫存不動；不 commit。"""
+def delete_inventory_log(
+    db, fixture: Fixture, log: FixtureInventoryLog, reason: str, user_id, role
+) -> None:
+    """刪除盤點紀錄並寫 audit，庫存不動；不 commit。
+
+    紀錄刪掉後只剩 audit 可查，所以治具、盤到幾、為什麼刪都要寫進去。
+    """
+    reason = _require_reason(reason, fixture, "刪除")
     db.delete(log)
     log_audit(
         db,
@@ -289,7 +325,8 @@ def delete_inventory_log(db, log: FixtureInventoryLog, user_id, role) -> None:
         "INVENTORY_LOG_DELETE",
         "fixture",
         log.fixture_id,
-        f"刪除盤點紀錄 #{log.id}",
+        f"刪除盤點紀錄 #{log.id}：{_fixture_name(fixture)}，"
+        f"盤點前 {log.previous_quantity}、盤到 {log.counted_quantity}，原因：{reason}",
     )
 
 
@@ -305,8 +342,8 @@ class InventoryBatchResult:
 def apply_inventory_batch(
     db,
     *,
-    corrections: list[tuple[int, int, int]],
-    deletions: list[tuple[int, int]],
+    corrections: list[tuple[int, int, int, str]],
+    deletions: list[tuple[int, int, str]],
     counts: list[tuple[int, int]],
     user_id,
     counted_by,
@@ -314,15 +351,19 @@ def apply_inventory_batch(
 ) -> InventoryBatchResult:
     """套用一次盤點的更正、刪除與新增；不 commit，任何一筆不行就丟例外由呼叫端整批退回。
 
-    corrections 是（紀錄 id, 治具 id, 更正後數量），deletions 是（紀錄 id, 治具 id），counts 是（治具 id, 數到的數量）。
+    corrections 是（紀錄 id, 治具 id, 更正後數量, 原因），deletions 是（紀錄 id, 治具 id, 原因），
+    counts 是（治具 id, 數到的數量）。
 
     更正一定要在刪除之前：更正看「後來有沒有又盤過」決定要不要動庫存，
     先刪掉後來那筆就認不出來，庫存會多補或少補。
     """
     fixtures = fetch_fixtures_map(
-        db, [fixture_id for _, fixture_id, _ in corrections] + [fixture_id for fixture_id, _ in counts]
+        db,
+        [fixture_id for _, fixture_id, *_ in corrections]
+        + [fixture_id for _, fixture_id, _ in deletions]
+        + [fixture_id for fixture_id, _ in counts],
     )
-    log_ids = {log_id for log_id, _, _ in corrections} | {log_id for log_id, _ in deletions}
+    log_ids = {log_id for log_id, *_ in corrections} | {log_id for log_id, *_ in deletions}
     # 編號和治具都對得上才算同一筆：SQLite 會把刪掉的紀錄編號再發給下一筆，
     # 只認編號的話，會改到或刪掉別人剛盤的另一種治具
     logs = {
@@ -331,7 +372,7 @@ def apply_inventory_batch(
     }
 
     corrected = []
-    for log_id, fixture_id, actual_quantity in corrections:
+    for log_id, fixture_id, actual_quantity, reason in corrections:
         log, fixture = logs.get((log_id, fixture_id)), fixtures.get(fixture_id)
         if log is None or fixture is None:
             name = f"{_fixture_name(fixture)} 的" if fixture else ""
@@ -339,16 +380,19 @@ def apply_inventory_batch(
                 status_code=404,
                 detail=f"{name}盤點紀錄已經被刪除，請把那一列刪掉再儲存",
             )
-        corrected.append(
-            (log, update_inventory_log_count(db, fixture, log, actual_quantity, user_id, role))
+        result = update_inventory_log_count(
+            db, fixture, log, actual_quantity, reason, user_id, counted_by, role
         )
+        corrected.append((log, result))
 
     # 別人已經刪掉的略過：結果就是使用者要的，不該因此擋住其他變更
     deleted = []
-    for key in dict.fromkeys(deletions):
-        if key in logs:
-            delete_inventory_log(db, logs[key], user_id, role)
-            deleted.append(key[0])
+    for log_id, fixture_id, reason in deletions:
+        # 同一筆送兩次時，第二次已經拿不到，不會重複刪
+        log = logs.pop((log_id, fixture_id), None)
+        if log is not None:
+            delete_inventory_log(db, fixtures[fixture_id], log, reason, user_id, role)
+            deleted.append(log_id)
 
     created = []
     for fixture_id, actual_quantity in counts:

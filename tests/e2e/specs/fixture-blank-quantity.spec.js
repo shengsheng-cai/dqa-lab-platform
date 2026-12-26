@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
+import { fillReason, openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
 
 // 每一條最後都會真的存一次，會改動庫存與盤點紀錄，所以每一條都從乾淨的資料開始
 test.beforeEach(resetBackend);
@@ -34,6 +34,7 @@ test("批次編輯把數量清空時不存，並說出是哪一筆", async ({ pa
 
   // 還在編輯，補上數字就能存。PCIe 庫存 2、盤到 1：更正成 2 只補 1 件
   await row.getByRole("spinbutton").fill("2");
+  await fillReason(page, "PCIe x4 Half-Height", "修改", "漏數一件");
   await page.getByRole("button", { name: "儲存", exact: true }).click();
   await expect(page.getByText("PCIe x4 Half-Height 庫存 2 → 3")).toBeVisible();
 });

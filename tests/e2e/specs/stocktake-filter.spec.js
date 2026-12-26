@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { openLatestBatch } from "../helpers/stocktake.js";
+import { fillReason, openLatestBatch, rowOf } from "../helpers/stocktake.js";
 
 // 每一條都會改動或核對盤點紀錄，所以每一條都從乾淨的資料開始
 test.beforeEach(resetBackend);
@@ -13,8 +13,6 @@ test.beforeEach(resetBackend);
 // 畫面說「已更新」，USB-A 其實沒存。
 
 const filterBox = (page) => page.getByPlaceholder("篩選治具...");
-// 同一頁下方的採購清單也有 USB-A，所以只在最新那一批盤點裡找
-const rowOf = (page, name) => page.locator("#stocktake-batch-0").getByRole("row").filter({ hasText: name });
 
 /** 後端現在存著的盤點紀錄：治具 → 盤到的數量。 */
 async function savedCounts(send) {
@@ -30,7 +28,9 @@ test("改一筆、刪一筆之後篩選到別筆再儲存，兩個變更都存�
 
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await rowOf(page, "USB-A").getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   await rowOf(page, "PCIe x4").getByRole("button", { name: "刪除" }).click();
+  await fillReason(page, "PCIe x4 Half-Height", "刪除", "盤錯治具");
   await filterBox(page).fill("RJ45");
   await expect(rowOf(page, "USB-A")).toHaveCount(0);
   await page.getByRole("button", { name: "儲存", exact: true }).click();
@@ -70,6 +70,7 @@ test("編輯中篩選到一筆都不符合，清掉篩選後改到一半的內�
 
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await rowOf(page, "USB-A").getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   await filterBox(page).fill("沒有這種治具");
   await expect(page.getByRole("spinbutton")).toHaveCount(0);
   await filterBox(page).fill("");

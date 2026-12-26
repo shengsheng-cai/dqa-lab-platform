@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
+import { fillReason, openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
 
 // 每一條都會改動盤點紀錄與庫存，而且斷言的是紀錄筆數，所以每一條都從乾淨的資料開始
 test.beforeEach(resetBackend);
@@ -27,7 +27,7 @@ async function otherPerson(page) {
     }),
     count: (fixtureId, quantity) =>
       send("POST", `/api/fixtures/${fixtureId}/inventory?actual_quantity=${quantity}`),
-    deleteLog: (logId) => send("DELETE", `/api/fixtures/inventory-logs/${logId}`),
+    deleteLog: (logId) => send("DELETE", `/api/fixtures/inventory-logs/${logId}?reason=${encodeURIComponent("另一個人刪的")}`),
     fixtures: () => send("GET", "/api/fixtures/"),
     logs: () => send("GET", "/api/fixtures/inventory-logs"),
   };
@@ -89,7 +89,9 @@ test("批次編輯新增的那種途中被借走時，修改和刪除也都不�
 
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "USB-A" }).getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   await page.getByRole("row").filter({ hasText: "RJ45" }).getByRole("button", { name: "刪除" }).click();
+  await fillReason(page, "RJ45 1GbE", "刪除", "盤錯治具");
   await page.getByRole("button", { name: "＋ 新增一筆" }).click();
   const picker = page.locator("select")
     .filter({ has: page.locator("option", { hasText: "選擇治具..." }) });
@@ -126,7 +128,9 @@ test("要刪的紀錄別人已經刪掉時，其他修改照樣存得進去", as
 
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "USB-A" }).getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   await page.getByRole("row").filter({ hasText: "RJ45" }).getByRole("button", { name: "刪除" }).click();
+  await fillReason(page, "RJ45 1GbE", "刪除", "盤錯治具");
   await other.deleteLog(logsOf(before, "RJ45")[0].id);
   await page.getByRole("button", { name: "儲存", exact: true }).click();
 
@@ -144,8 +148,10 @@ test("要修改的紀錄別人已經刪掉時，說出是哪一種，刪掉那�
 
   await page.getByRole("button", { name: "編輯", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "USB-A" }).getByRole("spinbutton").fill("6");
+  await fillReason(page, "USB-A Type-A 2.0", "修改", "漏數一件");
   const rj45 = page.getByRole("row").filter({ hasText: "RJ45" });
   await rj45.getByRole("spinbutton").fill("8");
+  await fillReason(page, "RJ45 1GbE", "修改", "漏數");
   // 刪掉的編號會發給下一筆，所以另一個人接著盤的 HDMI 會拿到 RJ45 原本的編號
   const reusedId = logsOf(before, "RJ45")[0].id;
   await other.deleteLog(reusedId);
@@ -157,6 +163,7 @@ test("要修改的紀錄別人已經刪掉時，說出是哪一種，刪掉那�
   expect(logsOf(await other.logs(), "USB-A")[0].counted_quantity).toBe(5);
 
   await rj45.getByRole("button", { name: "刪除" }).click();
+  await fillReason(page, "RJ45 1GbE", "刪除", "紀錄已經不在");
   await page.getByRole("button", { name: "儲存", exact: true }).click();
   await expect(page.getByText("USB-A Type-A 2.0 庫存 6 → 7")).toBeVisible();
   // 照訊息刪掉那一列，不能連別人剛盤的那筆一起刪
@@ -171,7 +178,9 @@ test("刪除此批次時有一筆別人已經刪掉，其餘照樣刪完並說�
   await other.deleteLog(logsOf(before, "RJ45")[0].id);
 
   await page.getByRole("button", { name: "刪除此批次" }).click();
-  await page.getByRole("dialog", { name: "刪除盤點紀錄" }).getByRole("button", { name: "刪除", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "刪除盤點紀錄" });
+  await dialog.getByRole("textbox", { name: "刪除原因" }).fill("整批盤錯");
+  await dialog.getByRole("button", { name: "刪除", exact: true }).click();
 
   await expect(page.getByText(`已刪除 ${before.length - 1} 筆紀錄，另外 1 筆先前已經被刪除`)).toBeVisible();
   expect(await other.logs()).toHaveLength(0);
@@ -192,8 +201,16 @@ test("刪除此批次途中失敗時一筆都不刪", async ({ page }) => {
     return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
   });
   await page.getByRole("button", { name: "刪除此批次" }).click();
-  await page.getByRole("dialog", { name: "刪除盤點紀錄" }).getByRole("button", { name: "刪除", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "刪除盤點紀錄" });
+  await dialog.getByRole("textbox", { name: "刪除原因" }).fill("整批盤錯");
+  await dialog.getByRole("button", { name: "刪除", exact: true }).click();
 
   await expect(page.getByText("刪除失敗")).toBeVisible();
   expect(await other.logs()).toEqual(before);
+
+  // 視窗和填好的原因都還在，直接再按一次就好
+  await expect(dialog.getByRole("textbox", { name: "刪除原因" })).toHaveValue("整批盤錯");
+  await dialog.getByRole("button", { name: "刪除", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await other.logs()).toHaveLength(0);
 });

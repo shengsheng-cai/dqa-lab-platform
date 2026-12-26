@@ -18,10 +18,11 @@ import AddEditModal from "./components/fixture/AddEditModal";
 import StocktakeModal from "./components/fixture/StocktakeModal";
 import CreatePurchaseModal from "./components/fixture/CreatePurchaseModal";
 import ConfirmModal from "./components/ConfirmModal";
+import { inputStyle, labelStyle } from "./components/fixture/modalStyles";
 import { C } from "./styles/theme";
 import { thStyle, tdStyle, btnPrimary, btnSecondary, btnRowDanger, btnRowAction, rowActions, btnBare } from "./styles/common";
 import { isUnlinkedKeeper } from "./utils/keeper";
-import { describeStocktakeCorrection, invalidCountMessage, stocktakeFailureHint } from "./utils/stocktakeCorrection";
+import { describeStocktakeCorrection, invalidCountMessage, missingReasonMessage, stocktakeFailureHint } from "./utils/stocktakeCorrection";
 import { fixtureBadgeStatus, isStocktakeCountable, matchesStatusFilter, scheduleLoanedQuantity } from "./utils/fixtureStatus";
 
 // 治具總表欄位多，左右內距比其他表格窄，1280 寬才放得下整列。內容預設不換行：欄寬由瀏覽器
@@ -974,6 +975,18 @@ function DamagedList() {
 // ── 盤點紀錄 tab ────────────────────────────────────────────
 const batchInputStyle = { width: 80, padding: "5px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontSize: 13, textAlign: "center" };
 const batchSelectStyle = { padding: "5px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontSize: 13, width: "100%" };
+const reasonInputStyle = { ...batchSelectStyle, boxSizing: "border-box", minWidth: 180 };
+
+const logLabel = (log) => `${log.fixture_interface} ${log.fixture_form_factor}`;
+
+/** 這筆盤點被改過幾次、每次怎麼改的；沒改過就不佔位置。 */
+function InventoryLogEdits({ edits }) {
+  return edits.map((e) => (
+    <div key={e.id} style={{ fontSize: 11, color: C.textMuted, marginTop: 3, wordBreak: "break-word" }}>
+      {e.old_quantity} → {e.new_quantity}・{e.edited_by || "-"}・{formatLocal(e.edited_at, "datetime")}・原因：{e.reason}
+    </div>
+  ));
+}
 
 /** rows 一定要給整批：篩選（isShown）只決定看得到哪幾列，編輯與儲存都以整批為準，不然被篩掉的變更會漏存。 */
 function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
@@ -981,22 +994,33 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
   const [editMode, setEditMode] = useState(false);
   const [drafts, setDrafts] = useState({});
   const [deleted, setDeleted] = useState(new Set());
+  const [reasons, setReasons] = useState({});
   const [newRows, setNewRows] = useState([]);
   const [saving, setSaving] = useState(false);
+
+  const isInvalidDraft = (r) => !deleted.has(r.id) && !isNonnegativeInteger(drafts[r.id]);
+  const isCorrected = (r) => !deleted.has(r.id) && Number(drafts[r.id]) !== r.counted_quantity;
+  const reasonOf = (r) => (reasons[r.id] ?? "").trim();
 
   const enterEdit = () => {
     const init = {};
     rows.forEach((r) => { init[r.id] = String(r.counted_quantity); });
     setDrafts(init);
-    setDeleted(new Set());
-    setNewRows([]);
     setEditMode(true);
   };
 
-  const cancelEdit = () => {
+  // 填過的修改原因要清掉，不然會直接被當成刪除原因存進去
+  const markDeleted = (id) => {
+    setDeleted((p) => new Set([...p, id]));
+    setReasons((p) => ({ ...p, [id]: "" }));
+  };
+
+  // 取消與存好都走這裡，上一次填的原因才不會留到下一次
+  const exitEdit = () => {
     setEditMode(false);
     setDrafts({});
     setDeleted(new Set());
+    setReasons({});
     setNewRows([]);
   };
 
@@ -1018,9 +1042,7 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
       return;
     }
     const invalidLabels = [
-      ...rows
-        .filter((r) => !deleted.has(r.id) && !isNonnegativeInteger(drafts[r.id]))
-        .map((r) => `${r.fixture_interface} ${r.fixture_form_factor}`),
+      ...rows.filter(isInvalidDraft).map(logLabel),
       ...added
         .filter((a) => !isNonnegativeInteger(a.qty))
         .map((a) => `${a.fixture.interface_type} ${a.fixture.form_factor}`),
@@ -1029,33 +1051,37 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
       showToast(invalidCountMessage(invalidLabels), "error", 8000);
       return;
     }
+    const withoutReason = rows.filter((r) => (deleted.has(r.id) || isCorrected(r)) && !reasonOf(r));
+    if (withoutReason.length > 0) {
+      showToast(missingReasonMessage(withoutReason.map(logLabel)), "error", 8000);
+      return;
+    }
     setSaving(true);
     try {
       // 修改、刪除、新增一起送：有一筆不行就全部不存，編輯中的內容留著，修正後再按一次就好
       const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
         corrections: rows
-          .filter((r) => !deleted.has(r.id) && Number(drafts[r.id]) !== r.counted_quantity)
-          .map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, actual_quantity: Number(drafts[r.id]) })),
-        deletions: rows.filter((r) => deleted.has(r.id)).map((r) => ({ log_id: r.id, fixture_id: r.fixture_id })),
+          .filter(isCorrected)
+          .map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, actual_quantity: Number(drafts[r.id]), reason: reasonOf(r) })),
+        deletions: rows
+          .filter((r) => deleted.has(r.id))
+          .map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, reason: reasonOf(r) })),
         counts: added.map((a) => ({ fixture_id: a.fixture.id, actual_quantity: Number(a.qty) })),
       });
       const corrected = new Map(data.corrected.map((c) => [c.id, c]));
       const corrections = rows.filter((r) => corrected.has(r.id)).map((r) =>
-        describeStocktakeCorrection(`${r.fixture_interface} ${r.fixture_form_factor}`, corrected.get(r.id))
+        describeStocktakeCorrection(logLabel(r), corrected.get(r.id))
       ).join("；");
 
       setLogs((prev) => [
         ...prev.filter((l) => !deleted.has(l.id)).map((l) => {
           const result = corrected.get(l.id);
-          return result ? { ...l, counted_quantity: result.counted_quantity, difference: result.difference } : l;
+          return result ? { ...l, counted_quantity: result.counted_quantity, difference: result.difference, edits: result.edits } : l;
         }),
         ...data.created,
       ]);
 
-      setEditMode(false);
-      setDrafts({});
-      setDeleted(new Set());
-      setNewRows([]);
+      exitEdit();
       await onChanged();
       // 有更正時多留幾秒，不然庫存變化還沒讀完就消失了
       if (corrections) showToast("已更新", "success", 8000, corrections);
@@ -1075,7 +1101,7 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
         {editMode ? (
           <>
             <button onClick={addNewRow} style={{ padding: "5px 14px", borderRadius: 5, border: `1px solid ${C.successDark}`, background: "transparent", color: C.success, fontSize: 12, cursor: "pointer" }}>＋ 新增一筆</button>
-            <button onClick={cancelEdit} disabled={saving} style={{ padding: "5px 14px", borderRadius: 5, border: `1px solid ${C.border}`, background: "transparent", color: C.textMuted, fontSize: 12, cursor: "pointer" }}>取消</button>
+            <button onClick={exitEdit} disabled={saving} style={{ padding: "5px 14px", borderRadius: 5, border: `1px solid ${C.border}`, background: "transparent", color: C.textMuted, fontSize: 12, cursor: "pointer" }}>取消</button>
             <button onClick={handleSaveAll} disabled={saving} style={{ padding: "5px 14px", borderRadius: 5, border: "none", background: C.successDark, color: C.white, fontSize: 12, cursor: saving ? "not-allowed" : "pointer", opacity: saving ? 0.7 : 1 }}>{saving ? "儲存中..." : "儲存"}</button>
           </>
         ) : (
@@ -1091,23 +1117,29 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
               <th style={thStyle}>盤點後</th>
               <th style={thStyle}>差異</th>
               <th style={thStyle}>盤點人</th>
+              {editMode && <th style={thStyle}>原因（有改或刪除必填）</th>}
               {editMode && <th style={thStyle}></th>}
             </tr>
           </thead>
           <tbody>
-            {rows.filter((r) => isShown(r) && !deleted.has(r.id)).map((log) => {
+            {rows.filter(isShown).map((log) => {
               const draftVal = drafts[log.id];
-              const isInvalid = editMode && !isNonnegativeInteger(draftVal);
-              const diff = editMode ? (Number(draftVal) - log.previous_quantity) : log.difference;
+              // 要刪的列留在畫面上等人填原因，存檔後才消失
+              const isDeleted = deleted.has(log.id);
+              const isInvalid = editMode && isInvalidDraft(log);
+              const diff = editMode && !isDeleted ? (Number(draftVal) - log.previous_quantity) : log.difference;
               return (
                 <tr key={log.id}
                   onMouseEnter={(e) => (e.currentTarget.style.background = C.surfaceAlt)}
                   onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
                 >
-                  <td style={tdStyle}>{log.fixture_interface} {log.fixture_form_factor}</td>
+                  <td style={tdStyle}>
+                    <span style={isDeleted ? { textDecoration: "line-through", color: C.textMuted } : undefined}>{logLabel(log)}</span>
+                    <InventoryLogEdits edits={log.edits} />
+                  </td>
                   <td style={tdStyle}>{log.previous_quantity}</td>
                   <td style={{ ...tdStyle, padding: "6px 12px" }}>
-                    {editMode ? (
+                    {editMode && !isDeleted ? (
                       <input type="number" min="0" value={draftVal} onChange={(e) => setDrafts((p) => ({ ...p, [log.id]: e.target.value }))} style={batchInputStyle} />
                     ) : log.counted_quantity}
                   </td>
@@ -1115,7 +1147,27 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
                     {isInvalid ? "需重填" : diff > 0 ? `+${diff}` : diff}
                   </td>
                   <td style={{ ...tdStyle, color: C.textMuted }}>{log.counted_by || "-"}</td>
-                  {editMode && <td style={tdStyle}><button style={btnRowDanger} onClick={() => setDeleted((p) => new Set([...p, log.id]))}>刪除</button></td>}
+                  {editMode && (
+                    <td style={{ ...tdStyle, padding: "6px 12px" }}>
+                      {/* 數字清空重打的途中也留著，不然打到一半輸入格會閃一下 */}
+                      {(isDeleted || isCorrected(log) || isInvalid) && (
+                        <input
+                          value={reasons[log.id] ?? ""}
+                          onChange={(e) => setReasons((p) => ({ ...p, [log.id]: e.target.value }))}
+                          aria-label={`${logLabel(log)} 的${isDeleted ? "刪除" : "修改"}原因`}
+                          placeholder={isDeleted ? "刪除原因 *" : "修改原因 *"}
+                          style={reasonInputStyle}
+                        />
+                      )}
+                    </td>
+                  )}
+                  {editMode && (
+                    <td style={tdStyle}>
+                      {isDeleted
+                        ? <span style={{ color: C.error, fontSize: 12 }}>將刪除</span>
+                        : <button style={btnRowDanger} onClick={() => markDeleted(log.id)}>刪除</button>}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -1141,6 +1193,7 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
                 </td>
                 <td style={tdStyle}>—</td>
                 <td style={tdStyle}>—</td>
+                <td style={tdStyle}>—</td>
                 <td style={tdStyle}><button style={btnRowDanger} onClick={() => setNewRows((p) => p.filter((_, idx) => idx !== i))}>刪除</button></td>
               </tr>
             ))}
@@ -1148,6 +1201,43 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
         </table>
       </div>
     </div>
+  );
+}
+
+/** 整批共用一個刪除原因。失敗時不關，填好的原因才不會不見。 */
+function DeleteBatchModal({ count, deleting, onConfirm, onCancel }) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+
+  const confirm = () => {
+    if (!reason.trim()) {
+      setError("請填刪除原因");
+      return;
+    }
+    setError("");
+    onConfirm(reason.trim());
+  };
+
+  return (
+    <ConfirmModal
+      title="刪除盤點紀錄"
+      type="danger"
+      confirmText={deleting ? "刪除中..." : "刪除"}
+      confirmDisabled={deleting}
+      onConfirm={confirm}
+      onCancel={onCancel}
+    >
+      <div>{`確定要刪除此批次共 ${count} 筆盤點紀錄？此操作無法復原。`}</div>
+      <label style={{ ...labelStyle, marginTop: 12 }}>
+        刪除原因 *
+        <input
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          style={{ ...inputStyle, marginTop: 4 }}
+        />
+      </label>
+      {error && <div role="alert" style={{ color: C.error, fontSize: 12, marginTop: 6 }}>{error}</div>}
+    </ConfirmModal>
   );
 }
 
@@ -1166,16 +1256,17 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
     setPendingBatch({ key, batchRows });
   };
 
-  const performDeleteBatch = async () => {
+  const performDeleteBatch = async (reason) => {
     const { key, batchRows } = pendingBatch;
-    setPendingBatch(null);
     setDeletingBatch(key);
     try {
       const { data } = await api.post("/api/fixtures/inventory-logs/batch", {
-        deletions: batchRows.map((r) => ({ log_id: r.id, fixture_id: r.fixture_id })),
+        deletions: batchRows.map((r) => ({ log_id: r.id, fixture_id: r.fixture_id, reason })),
       });
       const deletedIds = new Set(batchRows.map((r) => r.id));
       setLogs((prev) => prev.filter((l) => !deletedIds.has(l.id)));
+      // 刪除途中可能已經關掉、改開另一批的視窗，那一個不能關
+      setPendingBatch((current) => (current === pendingBatch ? null : current));
       await onChanged();
       const alreadyGone = batchRows.length - data.deleted.length;
       showToast(
@@ -1284,11 +1375,10 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
         );
       })}
       {pendingBatch && (
-        <ConfirmModal
-          title="刪除盤點紀錄"
-          message={`確定要刪除此批次共 ${pendingBatch.batchRows.length} 筆盤點紀錄？此操作無法復原。`}
-          type="danger"
-          confirmText="刪除"
+        <DeleteBatchModal
+          key={pendingBatch.key}
+          count={pendingBatch.batchRows.length}
+          deleting={deletingBatch === pendingBatch.key}
           onConfirm={performDeleteBatch}
           onCancel={() => setPendingBatch(null)}
         />

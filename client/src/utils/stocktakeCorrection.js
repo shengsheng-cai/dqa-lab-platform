@@ -21,6 +21,16 @@ export function invalidCountMessage(labels) {
 }
 
 /**
+ * 改了數字或要刪除卻沒填原因時，說出是哪幾種治具。
+ * 篩選會把沒填的那一列藏起來，只說「有欄位沒填」的話找不到是哪一筆。
+ *
+ * @param {string[]} labels 缺原因的治具名稱
+ */
+export function missingReasonMessage(labels) {
+  return `還沒填修改或刪除的原因：${labels.join("、")}`;
+}
+
+/**
  * 盤點整批存檔失敗時，講清楚現在算存了還是沒存。
  * 伺服器有回錯誤就是整批退回；沒收到回應時可能已經存好、只是回應沒傳回來，
  * 這時說「沒有生效」會讓人再送一次而重複。畫面上的盤點紀錄也還是舊的，所以要請人重新整理再看。
