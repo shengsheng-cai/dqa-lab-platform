@@ -481,7 +481,7 @@ class ScheduleStatus(StrEnum):
     RUNNING = "進行中"
     DONE = "已完成"
     CANCELLED = "已取消"
-    ERROR = "異常"  # 已確認排程缺設備/條件，無法啟動且無法收斂 → 停止重試、供人員修復
+    ERROR = "異常"  # 已確認排程缺設備/條件，無法啟動 → 停止重試，只能取消後重新申請
 
 
 class ReturnCondition(StrEnum):
@@ -536,7 +536,7 @@ class Schedule(Base):
     end_time: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime, nullable=True
     )
-    # 待審核 / 已確認 / 進行中 / 已完成 / 已取消
+    # 可用的值見 ScheduleStatus
     status: Mapped[str] = mapped_column(String, default=ScheduleStatus.PENDING)
     current_condition_index: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

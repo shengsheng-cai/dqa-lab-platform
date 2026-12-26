@@ -34,7 +34,7 @@ STATUS_CONFIG = {
 
 
 async def push_message(text: str):
-    """主動推播訊息給管理者個人（供緊急停止使用）"""
+    """主動推播訊息給管理者個人。什麼時候推播見 .claude/rules/api-conventions.md 的「LINE」"""
     token = LINE_CHANNEL_ACCESS_TOKEN
     target = LINE_USER_ID
 
