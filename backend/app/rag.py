@@ -228,6 +228,14 @@ async def warmup_rag():
         norms = np.linalg.norm(_EMBEDDINGS, axis=1, keepdims=True)
         _EMBEDDINGS = _EMBEDDINGS / np.clip(norms, 1e-9, None)
         logger.info(f"RAG 完成：{len(_CHUNKS)} 個測試條件已向量化")
+    except Exception as e:
+        logger.warning(f"RAG 向量化失敗：{e}")
+        _CHUNKS = []
+        _EMBEDDINGS = None
+        return
+
+    # 快取只是讓下次啟動不用重算。寫不進去時條件已經建好了，照常使用，不能跟著清空。
+    try:
         with open(RAG_CACHE_PATH, "wb") as f:
             pickle.dump(
                 {
@@ -239,9 +247,7 @@ async def warmup_rag():
             )
         logger.info(f"RAG 快取已儲存：{RAG_CACHE_PATH}")
     except Exception as e:
-        logger.warning(f"RAG 向量化失敗：{e}")
-        _CHUNKS = []
-        _EMBEDDINGS = None
+        logger.warning(f"RAG 快取寫入失敗，這次照常使用，下次啟動會重新向量化：{e}")
 
 
 async def _embed_query_cached(query: str) -> np.ndarray:
