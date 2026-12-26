@@ -28,21 +28,24 @@ test("另一個分頁換人登入，這一頁跟著換成同一個人", async ({
   const other = await context.newPage();
   await other.goto("/");
   await expect(device(other)).toBeVisible();
-  await guestPage.route("**/api/**", (route) => route.abort()); // 換人的空檔不讓輪詢先把這一頁踢出去
+  // 換人的空檔不讓輪詢先把這一頁踢出去。用開關切換、不解除攔截：這一頁正在重新載入，
+  // 解除的那一刻會弄丟路上的請求（原因見 helpers/hold.js 的 routeOnce）
+  let cutOff = true;
+  await guestPage.route("**/api/**", (route) => (cutOff ? route.abort() : route.fallback()));
   await logout(other);
   await submitAdminLogin(other);
   await expect(usersTab(other)).toBeVisible();
-  await guestPage.unroute("**/api/**");
+  cutOff = false;
   await expect(usersTab(guestPage)).toBeVisible();
   await expect(stopButton(guestPage)).toBeVisible();
 
   // 反過來：管理者那頁不能留著管理者的畫面
-  await guestPage.route("**/api/**", (route) => route.abort());
+  cutOff = true;
   await logout(other);
   await other.getByRole("button", { name: "訪客模式" }).click();
   await other.getByRole("button", { name: "🚀 一鍵訪客體驗" }).click();
   await expect(device(other)).toBeVisible();
-  await guestPage.unroute("**/api/**");
+  cutOff = false;
   await expect(device(guestPage)).toBeVisible();
   await expect(usersTab(guestPage)).toBeHidden();
   await expect(stopButton(guestPage)).toBeHidden();

@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { askAi } from "../helpers/ai.js";
 import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
+import { routeOnce } from "../helpers/hold.js";
 import { adminPassword, loginAsAdmin, loginAsGuest, openGuestLogin, submitAdminLogin, submitGuestToken } from "../helpers/login.js";
 import { withServerFor } from "../helpers/slow-server.js";
 
@@ -86,7 +87,7 @@ test("按登出時 Token 剛好已失效，也不說登入已過期，之後照�
 // 不能因此把剛登入的人踢出去
 test("登出後馬上重新登入，先前的請求這時才被拒絕，不能把人踢出去", async ({ page }) => {
   let held;
-  await page.route("**/api/sop/standards/tree", (route) => { held = route; }, { times: 1 });
+  await routeOnce(page, "**/api/sop/standards/tree", (route) => { held = route; });
   await loginAsAdmin(page);
   await expect.poll(() => Boolean(held)).toBe(true);
 
@@ -108,9 +109,9 @@ test("登出後馬上重新登入，先前的請求這時才被拒絕，不能�
 // 照樣寫進去的話訪客會看到管理者的畫面，而且重新整理也不會好
 test("管理者的身分回答在換成訪客之後才到，訪客不會變成管理者", async ({ page }) => {
   let held;
-  await page.route("**/api/auth/me", async (route) => {
+  await routeOnce(page, "**/api/auth/me", async (route) => {
     held = { route, response: await route.fetch() };
-  }, { times: 1 });
+  });
   await loginAsAdmin(page);
   await expect.poll(() => Boolean(held)).toBe(true);
   expect(held.response.status()).toBe(200);
@@ -132,7 +133,7 @@ test("管理者的身分回答在換成訪客之後才到，訪客不會變成�
 // 別的分頁重新登入過，這一頁送出的提問才被拒絕：人還在登入中，不能叫他重新登入
 test("AI 提問因為別的分頁重新登入而被拒絕，請人再送一次，不說要重新登入", async ({ page, request }) => {
   let held;
-  await page.route("**/api/ai/standards-query-stream", (route) => { held = route; }, { times: 1 });
+  await routeOnce(page, "**/api/ai/standards-query-stream", (route) => { held = route; });
   await loginAsAdmin(page);
   await askAi(page, "工業設備要做哪些低溫測試？");
   await expect.poll(() => Boolean(held)).toBe(true);
@@ -176,7 +177,7 @@ test("後端說沒有一鍵體驗，就不顯示按鈕", async ({ page }) => {
 test("後端卡住時按登出會馬上離開，重新登入後不受那次登出影響", async ({ page }) => {
   await loginAsAdmin(page);
   let held;
-  await page.route("**/api/auth/logout", (route) => { held = route; }, { times: 1 });
+  await routeOnce(page, "**/api/auth/logout", (route) => { held = route; });
   await page.getByRole("button", { name: "登出" }).click();
   await expect(page.getByPlaceholder("密碼")).toBeVisible({ timeout: 2_000 });
   await expect.poll(() => Boolean(held)).toBe(true);
@@ -201,7 +202,7 @@ test("登出時後端出錯，登入頁要說那份登入可能還有效", async
 test("登出還沒有結果就換成訪客，登出失敗仍要說", async ({ page }) => {
   await loginAsAdmin(page);
   let held;
-  await page.route("**/api/auth/logout", (route) => { held = route; }, { times: 1 });
+  await routeOnce(page, "**/api/auth/logout", (route) => { held = route; });
   await page.getByRole("button", { name: "登出" }).click();
   await page.getByRole("button", { name: "訪客模式" }).click();
   await page.getByRole("button", { name: "🚀 一鍵訪客體驗" }).click();
@@ -215,7 +216,7 @@ test("登入還沒有結果時再按 Enter，不會重複送出", async ({ page 
   let held;
   let logins = 0;
   page.on("request", (r) => { if (r.url().endsWith("/api/auth/login")) logins += 1; });
-  await page.route("**/api/auth/login", (route) => { held = route; }, { times: 1 });
+  await routeOnce(page, "**/api/auth/login", (route) => { held = route; });
   await page.goto("/");
   await submitAdminLogin(page);
   await page.getByPlaceholder("密碼").press("Enter");
@@ -252,10 +253,10 @@ for (const [how, again] of [
   const { token } = await (await apiAs(adminPage))("POST", "/api/auth/demo-tokens", { max_uses: 1 });
   await admin.close();
 
-  await page.route("**/api/auth/demo-login", async (route) => {
+  await routeOnce(page, "**/api/auth/demo-login", async (route) => {
     expect((await route.fetch()).status()).toBe(200);
     await route.abort();
-  }, { times: 1 });
+  });
   await submitGuestToken(page, token);
   await expect(page.getByRole("button", { name: "返回登入" })).toBeVisible();
   await again(page, token);

@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { fillReason, openFixturePage, openLatestBatch } from "../helpers/stocktake.js";
+import { backdateLogs, fillReason, openFixturePage, openLatestBatch, rowOf } from "../helpers/stocktake.js";
 
 // 每一條最後都會真的存一次，會改動庫存與盤點紀錄，所以每一條都從乾淨的資料開始
 test.beforeEach(resetBackend);
@@ -40,6 +40,7 @@ test("批次編輯把數量清空時不存，並說出是哪一筆", async ({ pa
 });
 
 test("批次編輯新增的那筆沒選治具或沒填數量時不存，並說出缺什麼", async ({ page }) => {
+  await backdateLogs(page); // 新增的那筆才一定自成最新一批
   await loginAsAdmin(page);
   await openLatestBatch(page);
   const writes = recordFixtureWrites(page);
@@ -68,8 +69,8 @@ test("批次編輯新增的那筆沒選治具或沒填數量時不存，並說�
   await quantity.fill("3");
   await page.getByRole("button", { name: "儲存", exact: true }).click();
   await expect(page.getByText("已更新")).toBeVisible();
-  await expect(page.getByRole("row").filter({ hasText: "HDMI" }).getByRole("cell", { name: "3", exact: true }))
-    .toBeVisible();
+  await page.getByRole("button", { name: /^最新/ }).click();
+  await expect(rowOf(page, "HDMI").getByRole("cell", { name: "3", exact: true })).toBeVisible();
 });
 
 test("月盤點把數量清空或填小數時不存，差異欄不出現 NaN", async ({ page }) => {

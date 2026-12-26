@@ -3,7 +3,7 @@ import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
 import { hold } from "../helpers/hold.js";
 import { loginAsAdmin } from "../helpers/login.js";
-import { fillReason, openLatestBatch, rowOf } from "../helpers/stocktake.js";
+import { backdateLogs, fillReason, openLatestBatch, rowOf } from "../helpers/stocktake.js";
 
 // 每一條都會改動或刪除盤點紀錄，所以每一條都從乾淨的資料開始
 test.beforeEach(resetBackend);
@@ -99,14 +99,7 @@ test("刪除此批次沒填原因時就地說出來、一筆都不刪", async ({
 
 test("前一批晚刪完，不會關掉另一批正在填原因的視窗", async ({ page }) => {
   // 種子只有一批，把其中一筆的時間改早，畫面上就會有兩批
-  await page.route("**/api/fixtures/inventory-logs", async (route) => {
-    const response = await route.fetch();
-    const logs = await response.json();
-    await route.fulfill({
-      response,
-      json: logs.map((l) => (l.fixture_interface === "RJ45" ? { ...l, counted_at: "2026-01-02T03:04:05" } : l)),
-    });
-  });
+  await backdateLogs(page, (l) => l.fixture_interface === "RJ45");
   const release = await hold(page, "POST", "/api/fixtures/inventory-logs/batch");
   await loginAsAdmin(page);
   await openLatestBatch(page);

@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { apiAs } from "../helpers/api.js";
-import { hold, holdResponse, settle } from "../helpers/hold.js";
+import { hold, holdResponse, routeOnce, settle } from "../helpers/hold.js";
 import { breakListReads, expectNotSaid, loseWriteResponse } from "../helpers/lost-response.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
@@ -30,11 +30,11 @@ async function holdNext(page, path, respond) {
   const gate = new Promise((resolve) => { open = resolve; });
   let markDone;
   const done = new Promise((resolve) => { markDone = resolve; });
-  await page.route(path, async (route) => {
+  await routeOnce(page, path, async (route) => {
     await gate;
     await respond(route);
     markDone();
-  }, { times: 1 });
+  });
   return () => { open(); return done; };
 }
 

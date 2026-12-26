@@ -8,8 +8,10 @@ async function openFixtureTable(page) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await loginAsAdmin(page);
   await page.getByRole("button", { name: "治具", exact: true }).click();
-  await expect(page.getByRole("button", { name: "刪除" }).first()).toBeVisible();
-  return page.getByRole("table").filter({ visible: true }).first();
+  const table = page.getByRole("table").filter({ visible: true }).first();
+  // 只認表格裡的刪除：AI 面板也有一顆，認到它的話表格還沒載完就開始量，資料一到欄線會移走
+  await expect(table.getByRole("button", { name: "刪除" }).first()).toBeVisible();
+  return table;
 }
 
 // 治具總表欄位最多。管理員身分又多一欄操作，常見的筆電寬度下曾經把數字欄的標題擠到剩半個字，

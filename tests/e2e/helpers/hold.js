@@ -3,6 +3,21 @@
 export const settle = (page) => page.waitForTimeout(300);
 
 /**
+ * 只處理下一次符合的請求，之後的照常。
+ *
+ * 不用 page.route 的 { times: 1 }：它用完會自己解除，而最後一個攔截解除時 Playwright 會把瀏覽器的
+ * 攔截整個關掉，那一刻正在路上的請求（例如存完接著重新讀清單）會被一起弄丟，測試就偶爾會紅。
+ */
+export async function routeOnce(page, path, handler) {
+  let used = false;
+  await page.route(path, (route) => {
+    if (used) return route.fallback();
+    used = true;
+    return handler(route);
+  });
+}
+
+/**
  * 後端已經存好，只扣住回應。跟 hold 不同：hold 是還沒送到後端就扣住。
  * isStored 等到後端真的存好，release 才把回應交給畫面。
  */
