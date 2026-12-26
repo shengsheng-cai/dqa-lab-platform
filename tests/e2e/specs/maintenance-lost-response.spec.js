@@ -5,6 +5,7 @@ import { resetBackend } from "../helpers/backend.js";
 import { hold, settle } from "../helpers/hold.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { breakListReads, expectNotSaid, loseWriteResponse } from "../helpers/lost-response.js";
+import { section, selectDevice, submitNew } from "../helpers/maintenance.js";
 
 // 每條都要從種子資料的那一筆開始，前一條改過的內容不能留下來
 test.beforeEach(resetBackend);
@@ -31,7 +32,6 @@ const FORMS = [
 const listPath = (kind) => `**/api/devices/*/${kind}`;
 const itemPath = (kind) => `**/api/devices/*/${kind}/*`;
 
-const section = (page, { title }) => page.getByText(title, { exact: true }).locator("../..");
 const rows = (page, form) => section(page, form).locator("tbody tr");
 const saved = (page, form) => rows(page, form).filter({ has: page.getByRole("cell", { name: form.cell, exact: true }) });
 const editButton = (row) => row.getByRole("button", { name: "編輯" });
@@ -59,26 +59,11 @@ async function addByOther(page, { kind, text }) {
     : { maintenance_date: date, maintenance_type: "inspection", description: text, performed_by: "E2E" });
 }
 
-async function selectDevice(page, device) {
-  const button = page.getByRole("button", { name: device, exact: true }).filter({ visible: true });
-  await button.click();
-  await expect(button).toHaveAttribute("aria-current", "true");
-}
-
 /** 改種子資料的那一筆並按儲存。 */
 async function submitEdit(page, form) {
   await editButton(rows(page, form).first()).click();
   await input(editDialog(page, form), form).fill(form.text);
   await saveButton(editDialog(page, form)).click();
-}
-
-/** 開新增表單、填好並按儲存。 */
-async function submitNew(page, form) {
-  await newButton(page, form).click();
-  const dialog = newDialog(page, form);
-  await input(dialog, form).fill(form.text);
-  if (form.kind === "maintenances") await dialog.getByPlaceholder("王工程師").fill("E2E");
-  await saveButton(dialog).click();
 }
 
 /** 後端多一筆 form.text 的紀錄，畫面也看得到。 */
@@ -126,7 +111,7 @@ for (const form of FORMS) {
 
   test(`新增${title}存好了但回應斷掉，說可能已經存好，清單看得到那一筆`, async ({ page }) => {
     await loseWriteResponse(page, listPath(kind), "POST");
-    await submitNew(page, form);
+    await submitNew(page, form, DEVICE);
 
     await expect(newDialog(page, form).getByText(MAYBE_SAVED)).toBeVisible();
     await expectNotSaid(page, "操作失敗");
@@ -172,7 +157,7 @@ for (const form of FORMS) {
   test(`新增${title}沒收到回應、清單也讀不回來，要先按重試才能再送，只有一筆`, async ({ page }) => {
     await loseWriteResponse(page, listPath(kind), "POST");
     await breakListReads(page, listPath(kind));
-    await submitNew(page, form);
+    await submitNew(page, form, DEVICE);
 
     const dialog = newDialog(page, form);
     await expect(dialog.getByText(RETRY_FIRST)).toBeVisible();
@@ -200,7 +185,7 @@ for (const form of FORMS) {
   test(`新增${title}沒收到回應、清單也讀不回來，換到別台再換回來仍要先按重試`, async ({ page }) => {
     await loseWriteResponse(page, listPath(kind), "POST");
     await breakListReads(page, listPath(kind));
-    await submitNew(page, form);
+    await submitNew(page, form, DEVICE);
     await expect(newDialog(page, form).getByText(RETRY_FIRST)).toBeVisible();
     await page.keyboard.press("Escape");
 

@@ -106,7 +106,7 @@ function LockableButton({ locked, onClick, style, children }) {
 /** 校驗與維護的編號各編各的，要連類型一起才認得出是哪一筆。 */
 const recordKey = (type, record) => `${type}/${record?.id ?? "new"}`;
 
-// reading 是重抓還沒回來；換設備後的第一次讀取看 loaded
+// loaded 是真的讀到過這台的清單，讀取失敗不算；reading 是重抓還沒回來
 const NOTHING_READ = { records: [], error: "", loaded: false, reading: false };
 
 // 表單蓋住清單，看不出清單更新了沒，所以更新好之後要換成這句
@@ -141,7 +141,7 @@ function useDeviceRecords(deviceId, kind, active) {
         setUnconfirmedDevices((prev) => prev.filter((id) => id !== deviceId));
       })
       .catch((e) => {
-        if (!cancelled) setResult((prev) => ({ ...prev, error: describeLoadError(e), loaded: true, reading: false }));
+        if (!cancelled) setResult((prev) => ({ ...prev, error: describeLoadError(e), reading: false }));
       });
     return () => { cancelled = true; };
   }, [active, deviceId, kind, reloadKey]);
@@ -157,11 +157,20 @@ function useDeviceRecords(deviceId, kind, active) {
     ...prev, records: prev.records.map((r) => (r.id === saved.id ? saved : r)),
   }));
 
+  // 新增的也先放進清單，不然重讀失敗時看不到它，會讓人再新增一次。後端由新到舊排，所以放最上面。
+  // 途中換了設備就不放；清單從沒讀到過也不放，只列這一筆會像是沒有其他紀錄。
+  // 清單可能已經先讀到它，所以先拿掉再放。
+  const addRecord = (saved) => setResult((prev) => (
+    prev.deviceId === saved.device_id && prev.loaded
+      ? { ...prev, records: [saved, ...prev.records.filter((r) => r.id !== saved.id)] }
+      : prev
+  ));
+
   const markUnconfirmed = (id) => setUnconfirmedDevices((prev) => [...prev, id]);
 
   const unconfirmed = unconfirmedDevices.includes(deviceId);
   return {
-    ...result, reload, replaceRecord, markUnconfirmed, unconfirmed,
+    ...result, reload, replaceRecord, addRecord, markUnconfirmed, unconfirmed,
     // 沒有 error 代表第一次重抓還沒回來，那時還沒有「重試」可以按
     mustRetry: unconfirmed && result.error !== "",
   };
@@ -260,7 +269,8 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
         formTable.replaceRecord(saved);
         showToast("更新成功", "success");
       } else {
-        await api.post(`/api/devices/${selectedDevice}/${modalType}`, payload);
+        const { data: saved } = await api.post(`/api/devices/${selectedDevice}/${modalType}`, payload);
+        formTable.addRecord(saved);
         showToast("新增成功", "success");
       }
       if (submitted === currentForm.current) setShowModal(false);
@@ -395,7 +405,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
               {calibrations.records.length === 0 ? (
                 <ListStateRow
                   colSpan={role === "admin" ? 5 : 4}
-                  loading={!calibrations.loaded}
+                  loading={!calibrations.loaded && !calibrations.error}
                   error={calibrations.error}
                   empty="尚無校驗紀錄"
                   onRetry={calibrations.reload}
@@ -440,7 +450,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
               {maintenances.records.length === 0 ? (
                 <ListStateRow
                   colSpan={role === "admin" ? 6 : 5}
-                  loading={!maintenances.loaded}
+                  loading={!maintenances.loaded && !maintenances.error}
                   error={maintenances.error}
                   empty="尚無維護紀錄"
                   onRetry={maintenances.reload}
