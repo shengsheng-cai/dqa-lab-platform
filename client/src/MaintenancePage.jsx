@@ -117,7 +117,14 @@ function useDeviceRecords(deviceId, kind, active) {
   }, [active, deviceId, kind, reloadKey]);
 
   const reload = () => setReloadKey((k) => k + 1);
-  return { ...result, reload };
+
+  // 存好後先換掉那一列，不等重新讀取：重讀失敗時舊資料會留在畫面上，再按編輯就會
+  // 帶出改之前的內容，一儲存又寫回去。用編號找，存檔途中換了設備就找不到，不會放錯台。
+  const replaceRecord = (saved) => setResult((prev) => ({
+    ...prev, records: prev.records.map((r) => (r.id === saved.id ? saved : r)),
+  }));
+
+  return { ...result, reload, replaceRecord };
 }
 
 export default function MaintenancePage({ active, role, onCalibrationChange }) {
@@ -186,6 +193,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       return;
     }
 
+    const table = modalType === "calibrations" ? calibrations : maintenances;
     setSaving(true);
     try {
       const payload = { ...form };
@@ -199,16 +207,15 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       }
 
       if (editItem) {
-        if (modalType === "calibrations") await api.put(`/api/devices/${selectedDevice}/calibrations/${editItem.id}`, payload);
-        else await api.put(`/api/devices/${selectedDevice}/maintenances/${editItem.id}`, payload);
+        const { data: saved } = await api.put(`/api/devices/${selectedDevice}/${modalType}/${editItem.id}`, payload);
+        table.replaceRecord(saved);
         showToast("更新成功", "success");
       } else {
-        if (modalType === "calibrations") await api.post(`/api/devices/${selectedDevice}/calibrations`, payload);
-        else await api.post(`/api/devices/${selectedDevice}/maintenances`, payload);
+        await api.post(`/api/devices/${selectedDevice}/${modalType}`, payload);
         showToast("新增成功", "success");
       }
       setShowModal(false);
-      (modalType === "calibrations" ? calibrations : maintenances).reload();
+      table.reload();
       onCalibrationChange?.();
     } catch (e) {
       showToast(e.response?.data?.detail || "操作失敗", "error");
