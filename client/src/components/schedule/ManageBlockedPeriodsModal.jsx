@@ -18,7 +18,7 @@ const EMPTY_FORM = { device_id: DEVICE_IDS[0], start_time: "", end_time: "", rea
 
 export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
   const { showToast } = useToast();
-  const [list, setList] = useState([]);
+  const [list, setList] = useState(null); // null＝還沒讀成功過，跟「讀到了、一筆都沒有」分開
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -104,7 +104,10 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
         setList((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
         showToast("已更新", "success");
       } else {
-        await api.post("/api/device-blocked-periods", payload);
+        const { data: saved } = await api.post("/api/device-blocked-periods", payload);
+        // 先放進清單，不等下面的重新讀取：重讀失敗時看不到這一筆，會讓人再新增一次。
+        // 清單可能已經先讀到它，所以先拿掉再放；從沒讀成功過就不放，只列這一筆會像是沒有其他時段。
+        setList((prev) => prev && [...prev.filter((item) => item.id !== saved.id), saved]);
         showToast("已新增", "success");
       }
       setShowForm(false);
@@ -156,7 +159,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
             <button onClick={openNew} style={primaryBtn}>+ 新增</button>
           </div>
 
-          {loading || list.length === 0 ? (
+          {loading || !list?.length ? (
             <ListState loading={loading} error={loadError} empty="目前無不可用時段" onRetry={fetchList} />
           ) : (
             <>

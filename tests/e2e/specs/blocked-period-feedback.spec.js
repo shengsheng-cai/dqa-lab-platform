@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { apiAs } from "../helpers/api.js";
+import { hold } from "../helpers/hold.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
 test.beforeAll(resetBackend);
@@ -11,7 +12,8 @@ test.beforeAll(resetBackend);
 // 會讓人再送一次，變成兩筆。
 
 const SEEDED_REASON = "冷凍壓縮機例行保養（每年一次）";
-const LIST_PATH = "**/api/device-blocked-periods";
+const LIST_API = "/api/device-blocked-periods";
+const LIST_PATH = `**${LIST_API}`;
 const ITEM_PATH = "**/api/device-blocked-periods/*";
 const EMPTY_TEXT = "目前無不可用時段";
 const STALE_TEXT = "以下為上次讀到的資料";
@@ -82,7 +84,7 @@ test("讀不到清單時說讀取失敗，按重試就讀得回來", async ({ pa
   await expect(modal(page).getByText("連不到伺服器")).toBeHidden();
 });
 
-test("新增成功但重新讀取失敗時，只說已新增，清單標明是上次讀到的", async ({ page }) => {
+test("新增成功但重新讀取失敗時，只說已新增，清單看得到剛新增的那一筆", async ({ page }) => {
   const reason = "E2E 新增後讀不到";
   await openModal(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
@@ -93,11 +95,52 @@ test("新增成功但重新讀取失敗時，只說已新增，清單標明是�
   await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
   await expectNotSaid(page, "操作失敗");
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  // 看不到的話，會以為沒新增成功又送一次
+  await expect(rowOf(page, reason)).toHaveCount(1);
 
   // 真的存進去了，而且只有一筆
   await restoreReadsAndRetry(page);
-  await expect(rowOf(page, reason)).toHaveCount(1);
   await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
+  await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
+// 後端存好之後、回應傳回來之前，清單可能已經先讀到那一筆，再放一次就變成兩列。
+test("清單比新增的回應先讀到那一筆時，不會重複列出", async ({ page }) => {
+  const reason = "E2E 清單先讀到";
+  const releaseFirstRead = await hold(page, "GET", LIST_API);
+  await page.route(LIST_PATH, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    await releaseFirstRead();
+    await expect(rowOf(page, reason)).toHaveCount(1);
+    await breakListReads(page); // 只讓新增之後的重新讀取失敗
+    return route.fulfill({ response });
+  });
+
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
+// 從沒讀到過清單時只列剛新增的那一筆，會讓人以為其他時段都不存在。
+test("清單一直讀不到時新增成功，仍說讀取失敗，不會只列出剛新增的那一筆", async ({ page }) => {
+  const reason = "E2E 從沒讀到清單";
+  await breakListReads(page);
+  await openModal(page);
+  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
+
+  const reread = page.waitForEvent("requestfailed", (r) => r.url().endsWith(LIST_API));
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+  await reread;
+
+  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(0);
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(1);
 });
 
 test("刪除成功但重新讀取失敗時，只說已刪除，不再說刪除失敗", async ({ page }) => {
