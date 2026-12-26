@@ -2,10 +2,10 @@ import { test, expect } from "@playwright/test";
 
 import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
-import { hold } from "../helpers/hold.js";
+import { hold, holdResponse, settle } from "../helpers/hold.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { breakListReads } from "../helpers/lost-response.js";
-import { section, selectDevice, submitNew } from "../helpers/maintenance.js";
+import { newButton, section, selectDevice, stored, submitNew } from "../helpers/maintenance.js";
 
 test.beforeAll(resetBackend);
 
@@ -17,11 +17,12 @@ const DEVICE = "CH-01"; // 維護頁預設選的那台，demo 重灌後校驗與
 const OTHER = "CH-02";
 const EMPTY = "CH-03"; // 測試自己把它的紀錄清空
 const STALE_TEXT = "以下為上次讀到的資料";
+const RETRY_FIRST = "請先按「重試」";
 
 // next 是種子資料沒有的內容，cell 是它在表格裡的樣子
 const FORMS = [
-  { title: "校驗紀錄", kind: "calibrations", placeholder: "365", next: "183", cell: "183天" },
-  { title: "維護紀錄", kind: "maintenances", placeholder: "維護內容說明", next: "E2E 改過的說明", cell: "E2E 改過的說明" },
+  { title: "校驗紀錄", kind: "calibrations", field: "interval_days", placeholder: "365", next: "183", cell: "183天" },
+  { title: "維護紀錄", kind: "maintenances", field: "description", placeholder: "維護內容說明", next: "E2E 改過的說明", cell: "E2E 改過的說明" },
 ];
 
 const rows = (page, title) => section(page, { title }).locator("tbody tr");
@@ -124,16 +125,60 @@ for (const form of FORMS) {
     await expect(rowsOf(page, added)).toHaveCount(1);
   });
 
-  // 只列剛新增的那一筆，會讓人以為這台沒有別的紀錄
-  test(`${title}清單從沒讀到過時，新增成功也不會只列那一筆`, async ({ page }) => {
+  // 清單沒讀到時新增，存好了也看不到那一筆，會讓人再新增一次，變成兩筆
+  test(`${title}清單從沒讀到過時不能新增，按重試讀到之後才可以，只有一筆`, async ({ page }) => {
     await breakListReads(page, listPath(kind));
     await selectDevice(page, OTHER);
     await expect(section(page, form).getByText("連不到伺服器")).toBeVisible();
+    await expect(section(page, form).getByText(RETRY_FIRST)).toBeVisible();
+    await expect(newButton(page, form)).toBeDisabled();
+    // 這顆停用時仍收得到焦點，要確認按了真的不會開
+    await newButton(page, form).focus();
+    await page.keyboard.press("Enter");
+    await settle(page);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
 
+    // 另一張表讀得到，不用一起鎖
+    const other = FORMS.find((f) => f !== form);
+    await expect(newButton(page, other)).toBeEnabled();
+    await expect(section(page, other).getByText(RETRY_FIRST)).toHaveCount(0);
+
+    await page.unroute(listPath(kind));
+    await section(page, form).getByRole("button", { name: "重試" }).click();
+    await expect(newButton(page, form)).toBeEnabled();
+    await expect(section(page, form).getByText(RETRY_FIRST)).toHaveCount(0);
     const added = newRecord(form);
-    const dialog = await submitNew(page, added, OTHER);
-    await expect(page.getByText("新增成功", { exact: true })).toBeVisible();
+    await submitNew(page, added, OTHER);
+    await expect(rowsOf(page, added)).toHaveCount(1);
+    expect((await stored(page, form, OTHER)).filter((value) => value === added.text)).toHaveLength(1);
+  });
+
+  test(`${title}清單還在讀時不能新增，也不會叫人按重試`, async ({ page }) => {
+    const releaseRead = await hold(page, "GET", `/api/devices/${OTHER}/${kind}`);
+    await selectDevice(page, OTHER);
+    await expect(section(page, form).getByText("載入中…")).toBeVisible();
+    await expect(newButton(page, form)).toBeDisabled();
+    await expect(section(page, form).getByText(RETRY_FIRST)).toHaveCount(0);
+
+    await releaseRead();
+    await expect(newButton(page, form)).toBeEnabled();
+  });
+
+  // 只列剛存好的那一筆，會讓人以為這台沒有別的紀錄
+  test(`新增${title}存檔途中換走再換回來、清單讀不到時，存好後不會只列那一筆`, async ({ page }) => {
+    const added = newRecord(form);
+    const releaseSave = await hold(page, "POST", `/api/devices/${DEVICE}/${kind}`);
+    const dialog = await submitNew(page, added, DEVICE);
+    await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+    await breakListReads(page, listPath(kind));
+    await selectDevice(page, OTHER);
+    await selectDevice(page, DEVICE);
+    await expect(section(page, form).getByText("連不到伺服器")).toBeVisible();
+
+    await releaseSave();
+    await expect(page.getByText("新增成功", { exact: true })).toBeVisible();
+    await settle(page);
     await expect(section(page, form).getByText("連不到伺服器")).toBeVisible();
     await expect(rowsOf(page, added)).toHaveCount(0);
   });
@@ -158,17 +203,7 @@ for (const form of FORMS) {
   // 換走再換回來時，清單可能已經讀到那一筆，新增的回應才到
   test(`新增${title}的回應比清單晚到，也只有一筆`, async ({ page }) => {
     const added = newRecord(form);
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    let markStored;
-    const isStored = new Promise((resolve) => { markStored = resolve; });
-    await page.route(listPath(kind), async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      const response = await route.fetch();
-      markStored();
-      await gate;
-      return route.fulfill({ response });
-    });
+    const { isStored, release } = await holdResponse(page, "POST", listPath(kind));
     await submitNew(page, added, DEVICE);
     await page.keyboard.press("Escape");
     await isStored;

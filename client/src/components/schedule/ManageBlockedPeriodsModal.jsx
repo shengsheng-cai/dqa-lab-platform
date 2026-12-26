@@ -150,6 +150,8 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged, periods 
   // 還沒存完時清單也是舊的，打開同一筆會帶出舊內容，存完再儲存就寫回去
   const locked = saving || unconfirmed;
   const unconfirmedStyle = unconfirmed ? disabledStyle : null;
+  // 清單沒讀到時新增，存好了也看不到那一筆，會讓人再新增一次，變成兩筆
+  const createLocked = list === null || unconfirmed;
 
   return (
     <>
@@ -161,11 +163,12 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged, periods 
       bodyStyle={{ padding: "12px 20px" }}
     >
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
-            <button onClick={openNew} disabled={unconfirmed} style={{ ...primaryBtn, ...unconfirmedStyle }}>+ 新增</button>
+            <button onClick={openNew} disabled={createLocked}
+              style={{ ...primaryBtn, ...(createLocked && disabledStyle) }}>+ 新增</button>
           </div>
 
           {/* 讀取中先不顯示：那時還沒有「重試」可以按 */}
-          {unconfirmed && !loading && <RetryFirstNotice style={{ marginBottom: 10 }} />}
+          {createLocked && !loading && <RetryFirstNotice neverRead={!unconfirmed} style={{ marginBottom: 10 }} />}
 
           {loading || !list?.length ? (
             <ListState loading={loading} error={loadError} empty="目前無不可用時段" onRetry={reload} />

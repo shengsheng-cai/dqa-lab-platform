@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { apiAs } from "../helpers/api.js";
-import { hold, settle } from "../helpers/hold.js";
+import { hold, holdResponse, settle } from "../helpers/hold.js";
 import { breakListReads, expectNotSaid, loseWriteResponse } from "../helpers/lost-response.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
@@ -128,43 +128,33 @@ test("新增成功但重新讀取失敗時，只說已新增，清單看得到�
   await expect(rowOf(page, reason)).toHaveCount(1);
 });
 
-// 後端存好之後、回應傳回來之前，清單可能已經先讀到那一筆，再放一次就變成兩列。
-test("清單比新增的回應先讀到那一筆時，不會重複列出", async ({ page }) => {
-  const reason = "E2E 清單先讀到";
-  const releaseFirstRead = await hold(page, "GET", LIST_API);
-  await page.route(LIST_PATH, async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    const response = await route.fetch();
-    await releaseFirstRead();
-    await expect(rowOf(page, reason)).toHaveCount(1);
-    await breakListReads(page, LIST_PATH); // 只讓新增之後的重新讀取失敗
-    return route.fulfill({ response });
-  });
-
-  await openModal(page);
-  await addBlockedPeriod(page, { device: "CH-05", reason });
-
-  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
-  await expect(rowOf(page, reason)).toHaveCount(1);
-});
-
-// 從沒讀到過清單時只列剛新增的那一筆，會讓人以為其他時段都不存在。
-test("清單一直讀不到時新增成功，仍說讀取失敗，不會只列出剛新增的那一筆", async ({ page }) => {
+// 清單沒讀到時新增，存好了也看不到那一筆，會讓人再新增一次，變成兩筆。
+test("清單從沒讀到過時不能新增，按重試讀到之後才可以，只有一筆", async ({ page }) => {
   const reason = "E2E 從沒讀到清單";
   await breakListReads(page, LIST_PATH);
   await openModal(page);
   await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
-
-  const reread = page.waitForEvent("requestfailed", (r) => r.url().endsWith(LIST_API));
-  await addBlockedPeriod(page, { device: "CH-05", reason });
-  await reread;
-
-  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
-  await expect(rowOf(page, reason)).toHaveCount(0);
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+  await expect(newButton(page)).toBeDisabled();
 
   await restoreReadsAndRetry(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeHidden();
+  await addBlockedPeriod(page, { device: "CH-05", reason });
   await expect(rowOf(page, reason)).toHaveCount(1);
+  const stored = await (await apiAs(page))("GET", LIST_API);
+  expect(stored.filter((p) => p.reason === reason)).toHaveLength(1);
+});
+
+test("第一次讀取還沒回來時不能新增，也不會叫人按重試", async ({ page }) => {
+  const releaseFirstRead = await hold(page, "GET", LIST_API);
+  await openModal(page);
+  await expect(modal(page).getByText("載入中…")).toBeVisible();
+  await expect(newButton(page)).toBeDisabled();
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toHaveCount(0);
+
+  await releaseFirstRead();
+  await expect(newButton(page)).toBeEnabled();
 });
 
 test("刪除成功但重新讀取失敗時，只說已刪除，那一列也不見了", async ({ page }) => {
@@ -495,6 +485,51 @@ test("關掉視窗後才發現沒收到回應，再打開的視窗也會換成�
   expect((await (await apiAs(page))("GET", LIST_API)).find((p) => p.id === id).reason).toBe(saved);
 });
 
+// 存檔途中關窗重開會重讀清單，可能已經先讀到那一筆，新增的回應才到，再放一次就變成兩列。
+test("清單比新增的回應先讀到那一筆時，不會重複列出", async ({ page }) => {
+  const reason = "E2E 清單先讀到";
+  await openModal(page);
+  const { isStored, release } = await holdResponse(page, "POST", LIST_PATH);
+  await fillNew(page, reason);
+  await submitNew(page).click();
+  await isStored;
+  await page.keyboard.press("Escape");
+  await expect(modal(page)).toBeHidden();
+  await openModal(page);
+  await expect(rowOf(page, reason)).toHaveCount(1);
+
+  await breakListReads(page, LIST_PATH); // 只讓新增之後的重新讀取失敗
+  release();
+  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
+// 從沒讀到過清單時只列剛存好的那一筆，會讓人以為其他時段都不存在。
+test("存檔途中關窗重開、清單讀不到時，存好後仍說讀取失敗，不會只列出那一筆", async ({ page }) => {
+  const reason = "E2E 重開後讀不到";
+  await openModal(page);
+  const releaseSave = await hold(page, "POST", LIST_API,
+    (route) => (route.request().method() === "GET" ? route.fallback() : route.continue()));
+  await fillNew(page, reason);
+  await breakListReads(page, LIST_PATH);
+  await submitNew(page).click();
+  await page.keyboard.press("Escape");
+  await expect(modal(page)).toBeHidden();
+  await openModal(page);
+  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
+
+  await releaseSave();
+  await expect(page.getByText("已新增")).toBeVisible();
+  await settle(page);
+  await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(0);
+  await expect(newButton(page)).toBeDisabled();
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
 test("前一筆晚被拒絕時，錯誤不會寫在後來新開的表單上", async ({ page }) => {
   const detail = "E2E 前一筆被拒絕";
   const second = "E2E 不該看到錯誤的表單";
@@ -544,21 +579,28 @@ test("後端明確拒絕編輯時，照樣說出原因，不說可能已經存�
   await expectNotSaid(page, MAYBE_SAVED_TEXT);
 });
 
-// 打開視窗後第一次讀取很慢，這段時間還是可以新增。新增完會再讀一次，
-// 第一次的結果這時才回來就已經過期，不管成功或失敗都不能動到畫面。
+// 清單已經讀到過，按重試時就算讀得很慢，還是可以新增。新增完會再讀一次，
+// 重試的結果這時才回來就已經過期，不管成功或失敗都不能動到畫面。
 for (const { name, respond } of [
   { name: "失敗", respond: (route) => route.abort() },
   { name: "舊清單", respond: (route) => route.fulfill({ json: [] }) },
 ]) {
-  test(`第一次讀取晚回來的${name}，不會蓋掉新增後的清單`, async ({ page }) => {
+  test(`重試晚回來的${name}，不會蓋掉新增後的清單`, async ({ page }) => {
     const reason = `E2E 晚到的${name}`;
-    const releaseFirstRead = await holdNext(page, LIST_PATH, respond);
-
     await openModal(page);
-    await addBlockedPeriod(page, { device: "CH-05", reason });
+    await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+    await breakListReads(page, LIST_PATH);
+    await addBlockedPeriod(page, { device: "CH-05", reason: `E2E 重試前的${name}` });
+    await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
+
+    await page.unroute(LIST_PATH);
+    const releaseRetry = await holdNext(page, LIST_PATH, respond);
+    await modal(page).getByRole("button", { name: "重試" }).click();
+    await fillNew(page, reason);
+    await submitNew(page).click();
     await expect(rowOf(page, reason)).toBeVisible();
 
-    await releaseFirstRead();
+    await releaseRetry();
     await settle(page);
 
     await expect(rowOf(page, reason)).toBeVisible();

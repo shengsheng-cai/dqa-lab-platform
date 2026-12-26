@@ -114,16 +114,21 @@ export function UnknownStat({ label, error, style }) {
 }
 
 /**
- * 寫入沒收到回應、清單又讀不回來時，請人先按「重試」。
+ * 手上沒有最新清單、不能繼續操作時，請人先按「重試」。
+ *
+ * 預設是寫入沒收到回應、清單又讀不回來。清單從沒讀到過時給 neverRead：
+ * 多半是剛打開就讀不到，說「剛才的操作可能已經完成了」會讓人不知道在講哪個操作。
  *
  * 旁邊已經有原因和「重試」（ListState、StaleBanner）時只給 style 就好；那些被視窗蓋住時，
  * 才要把 error、onRetry、reading 一起給，不然人看不到為什麼，也看不出按下去有沒有在讀。
  */
-export function RetryFirstNotice({ error, onRetry, reading, style }) {
+export function RetryFirstNotice({ neverRead, error, onRetry, reading, style }) {
   return (
     <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, color: C.warning, fontSize: 12, ...style }}>
       <span>
-        剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再繼續操作。
+        {neverRead
+          ? "還沒讀到清單，先不能新增。請先按「重試」，讀到清單後再新增。"
+          : "剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再繼續操作。"}
         {error && `讀取失敗：${error}`}
       </span>
       {onRetry && <RetryButton onClick={onRetry} reading={reading} style={{ flexShrink: 0 }} />}

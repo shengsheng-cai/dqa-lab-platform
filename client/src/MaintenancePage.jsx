@@ -356,12 +356,21 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     </LockableButton>
   );
 
-  // 沒收到回應又還沒讀到最新清單時不能新增，不然會變成兩筆
+  // 沒收到回應又還沒讀到最新清單時不能新增，不然會變成兩筆。清單從沒讀到過時也一樣：
+  // 存好了也看不到那一筆，會讓人再新增一次
   const createButton = (type) => (
-    <LockableButton locked={tables[type].unconfirmed} onClick={() => openCreate(type)} style={btnSecondary}>
+    <LockableButton locked={tables[type].unconfirmed || !tables[type].loaded} onClick={() => openCreate(type)} style={btnSecondary}>
       + 新增
     </LockableButton>
   );
+
+  // 只有管理者會新增，訪客不用看到「先不能新增」
+  const retryAboveTable = (table) => {
+    const neverRead = role === "admin" && !table.loaded && table.error !== "";
+    return (table.mustRetry || neverRead) && (
+      <RetryFirstNotice neverRead={!table.mustRetry} style={{ marginBottom: 10 }} />
+    );
+  };
 
   // 視窗蓋住了清單上的原因和「重試」，視窗裡要自己帶
   const retryInDialog = (table, style) => table.mustRetry && (
@@ -393,7 +402,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
             <span style={sectionTitle}>校驗紀錄</span>
             {role === "admin" && createButton("calibrations")}
           </div>
-          {calibrations.mustRetry && <RetryFirstNotice style={{ marginBottom: 10 }} />}
+          {retryAboveTable(calibrations)}
           {calibrations.error && calibrations.records.length > 0 && (
             <StaleBanner error={calibrations.error} onRetry={calibrations.reload} />
           )}
@@ -438,7 +447,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
             <span style={sectionTitle}>維護紀錄</span>
             {role === "admin" && createButton("maintenances")}
           </div>
-          {maintenances.mustRetry && <RetryFirstNotice style={{ marginBottom: 10 }} />}
+          {retryAboveTable(maintenances)}
           {maintenances.error && maintenances.records.length > 0 && (
             <StaleBanner error={maintenances.error} onRetry={maintenances.reload} />
           )}

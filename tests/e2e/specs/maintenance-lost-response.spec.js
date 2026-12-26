@@ -5,7 +5,7 @@ import { resetBackend } from "../helpers/backend.js";
 import { hold, settle } from "../helpers/hold.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { breakListReads, expectNotSaid, loseWriteResponse } from "../helpers/lost-response.js";
-import { section, selectDevice, submitNew } from "../helpers/maintenance.js";
+import { newButton, section, selectDevice, stored, submitNew } from "../helpers/maintenance.js";
 
 // 每條都要從種子資料的那一筆開始，前一條改過的內容不能留下來
 test.beforeEach(resetBackend);
@@ -36,19 +36,12 @@ const rows = (page, form) => section(page, form).locator("tbody tr");
 const saved = (page, form) => rows(page, form).filter({ has: page.getByRole("cell", { name: form.cell, exact: true }) });
 const editButton = (row) => row.getByRole("button", { name: "編輯" });
 const deleteButton = (row) => row.getByRole("button", { name: "刪除" });
-const newButton = (page, form) => section(page, form).getByRole("button", { name: "+ 新增" });
 const saveButton = (dialog) => dialog.getByRole("button", { name: "儲存", exact: true });
 const editDialog = (page, { title }) => page.getByRole("dialog", { name: `編輯${title} — ${DEVICE}` });
 const newDialog = (page, { title }) => page.getByRole("dialog", { name: `新增${title} — ${DEVICE}` });
 const deleteDialog = (page, { title }) => page.getByRole("dialog", { name: `刪除${title}` });
 const confirmButton = (dialog) => dialog.getByRole("button", { name: "刪除", exact: true });
 const input = (dialog, { placeholder }) => dialog.getByPlaceholder(placeholder, { exact: true });
-
-/** 後端現在真正存著的內容。 */
-async function stored(page, { kind, field }) {
-  const api = await apiAs(page);
-  return (await api("GET", `/api/devices/${DEVICE}/${kind}`)).map((record) => String(record[field]));
-}
 
 /** 扮演另一個人，直接在後端新增一筆 form.text 的紀錄。 */
 async function addByOther(page, { kind, text }) {
@@ -106,7 +99,7 @@ for (const form of FORMS) {
     await expect(editDialog(page, form).getByText(MAYBE_SAVED)).toHaveCount(0);
     await saveButton(editDialog(page, form)).click();
     await expect(editDialog(page, form)).toBeHidden();
-    expect(await stored(page, form)).toEqual([text]);
+    expect(await stored(page, form, DEVICE)).toEqual([text]);
   });
 
   test(`新增${title}存好了但回應斷掉，說可能已經存好，清單看得到那一筆`, async ({ page }) => {
@@ -179,24 +172,24 @@ for (const form of FORMS) {
     await expect(saveButton(dialog)).toBeEnabled();
     await expect(input(dialog, form)).toHaveValue(text);
     await expect(saved(page, form)).toHaveCount(1);
-    expect((await stored(page, form)).filter((value) => value === text)).toHaveLength(1);
+    expect((await stored(page, form, DEVICE)).filter((value) => value === text)).toHaveLength(1);
   });
 
   test(`新增${title}沒收到回應、清單也讀不回來，換到別台再換回來仍要先按重試`, async ({ page }) => {
+    const brokenList = `**/api/devices/${DEVICE}/${kind}`; // 只有這台讀不到
     await loseWriteResponse(page, listPath(kind), "POST");
-    await breakListReads(page, listPath(kind));
+    await breakListReads(page, brokenList);
     await submitNew(page, form, DEVICE);
     await expect(newDialog(page, form).getByText(RETRY_FIRST)).toBeVisible();
     await page.keyboard.press("Escape");
 
     await selectDevice(page, OTHER);
-    await expect(section(page, form).getByText("連不到伺服器")).toBeVisible();
-    await expect(newButton(page, form)).toBeEnabled(); // 這台沒有出事
+    await expect(newButton(page, form)).toBeEnabled(); // 這台讀得到，也沒有出事
     await selectDevice(page, DEVICE);
     await expect(section(page, form).getByText(RETRY_FIRST)).toBeVisible();
     await expect(newButton(page, form)).toBeDisabled();
 
-    await page.unroute(listPath(kind));
+    await page.unroute(brokenList);
     await section(page, form).getByRole("button", { name: "重試" }).click();
     await expect(saved(page, form)).toHaveCount(1);
     await expect(newButton(page, form)).toBeEnabled();
@@ -260,7 +253,7 @@ for (const form of FORMS) {
     await expect(newButton(page, form)).toBeEnabled();
     await expect(editButton(saved(page, form))).toBeEnabled();
     await expect(deleteButton(saved(page, form))).toBeEnabled();
-    expect(await stored(page, form)).toContain(text);
+    expect(await stored(page, form, DEVICE)).toContain(text);
   });
 
   // 等回應時可以先取消，再開另一筆的確認視窗。那個視窗不能被關掉，但清單讀到最新之前也不能按下去。
@@ -298,7 +291,7 @@ for (const form of FORMS) {
     await expect(dialog.getByText(RETRY_FIRST)).toHaveCount(0);
     await confirmButton(dialog).click();
     await expect(section(page, form).getByText(form.empty)).toBeVisible();
-    expect(await stored(page, form)).toEqual([]);
+    expect(await stored(page, form, DEVICE)).toEqual([]);
   });
 
   test(`後端明確拒絕刪除${title}時，照樣說出原因，不說可能已經刪除`, async ({ page }) => {
