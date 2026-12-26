@@ -7,12 +7,11 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.device_state import DeviceStateManager
-from app.models import Base, User, configure_engine
+from app.models import Base, User, configure_engine, make_session_factory
 
 
 def _make_memory_db():
@@ -26,7 +25,7 @@ def _make_memory_db():
     NullPool 之類不留連線的池子，表會憑空消失。
     用完由呼叫端負責 engine.dispose()：連線全關，這個具名 DB 就跟著消失，不必 drop_all。
     連線設定跟正式環境用同一份：少了外鍵檢查，測試會放行正式環境擋得下來的孤兒資料；
-    少了存檔失敗後的退回，重試的測試會跟正式環境走不同的路。
+    少了存檔失敗後的退回，重試的測試會跟正式環境走不同的路。session 的設定同理。
     """
     engine = create_engine(
         f"sqlite:///file:dqa_test_{uuid.uuid4().hex}?mode=memory&cache=shared&uri=true",
@@ -35,7 +34,7 @@ def _make_memory_db():
     )
     configure_engine(engine)
     Base.metadata.create_all(engine)
-    return engine, sessionmaker(bind=engine)
+    return engine, make_session_factory(engine)
 
 
 def _seed_user(Session, user_id: int, username: str | None = None, role: str = "admin") -> None:

@@ -10,10 +10,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import sessionmaker
 
 from app import models, schedules
-from app.models import Base, DeviceBlockedPeriod, configure_engine
+from app.models import Base, DeviceBlockedPeriod, configure_engine, make_session_factory
 
 START = datetime.datetime(2027, 1, 1, tzinfo=datetime.UTC)
 
@@ -25,7 +24,7 @@ def file_db(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False, "timeout": 0.1})
     configure_engine(engine)
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+    Session = make_session_factory(engine)
     with Session() as first, Session() as second:
         first.execute(text("SELECT 1"))
         second.execute(text("SELECT 1"))

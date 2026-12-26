@@ -55,7 +55,17 @@ _pool_kwargs = (
     else {"pool_pre_ping": True}
 )
 engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=_connect_args, **_pool_kwargs)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+def make_session_factory(target_engine) -> sessionmaker:
+    """正式程式與測試共用的 session 設定。
+
+    測試各自寫一份的話，少了 autoflush=False 就會報出正式環境沒有的錯。
+    """
+    return sessionmaker(autocommit=False, autoflush=False, bind=target_engine)
+
+
+SessionLocal = make_session_factory(engine)
 
 
 def _enable_sqlite_foreign_keys(target_engine) -> None:
@@ -87,8 +97,8 @@ def _discard_unsent_writes(dbapi_connection, _connection_record, _reset_state) -
 def configure_engine(target_engine) -> None:
     """每個 engine 都要有的設定，建好就掛上。
 
-    做成公開函式是因為測試自己建 engine，要能掛上同一份設定。Alembic 自己建的 engine
-    刻意不掛：SQLite 改表是「建新表→複製資料→丟掉舊表→改名」，開著外鍵檢查跑會被自己擋下來。
+    做成公開函式是因為測試自己建 engine，要能掛上同一份設定；session 則用 make_session_factory 建。
+    Alembic 自己建的 engine 刻意不掛：SQLite 改表是「建新表→複製資料→丟掉舊表→改名」，開著外鍵檢查跑會被自己擋下來。
     """
     _enable_sqlite_foreign_keys(target_engine)
     event.listen(target_engine, "reset", _discard_unsent_writes)
