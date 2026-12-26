@@ -39,6 +39,10 @@ from .schedule_service import (
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 blocked_router = APIRouter(prefix="/api/device-blocked-periods", tags=["schedules"])
 
+# 人可以改成的狀態。「待審核」只在申請時給、「異常」只由啟動失敗判定，都不能用修改排程改回去
+SETTABLE_STATUSES = (
+    ScheduleStatus.CONFIRMED, ScheduleStatus.RUNNING, ScheduleStatus.DONE, ScheduleStatus.CANCELLED,
+)
 
 
 # ── Pydantic Schemas ────────────────────────────────────────────────────────
@@ -138,12 +142,19 @@ class BlockedPeriodOut(BaseModel):
 # ── Schedules 端點 ─────────────────────────────────────────────────────────
 
 
+def _assert_known_conditions(conditions: List[str]) -> None:
+    for sop_id in conditions:
+        if not get_standard(sop_id):
+            raise HTTPException(status_code=400, detail=f"無效的測試條件：{sop_id}")
+
+
 @router.get("/preview", response_model=SchedulePreviewOut)
 def preview_schedule(request: Request, conditions: str, device_id: Optional[str] = None):
     """預覽排程時間（不寫入 DB）。conditions 為逗號分隔的 sop_id 清單。"""
     cond_list = [c.strip() for c in conditions.split(",") if c.strip()]
     if not cond_list:
         raise HTTPException(status_code=400, detail="至少需要一個測試條件")
+    _assert_known_conditions(cond_list)
 
     total_hours = _calc_total_hours(cond_list)
     cache = getattr(request.app.state, "AICM_CACHE", {})
@@ -254,10 +265,7 @@ def create_schedule(body: ScheduleCreate, request: Request, _: None = Depends(re
     if not body.conditions:
         raise HTTPException(status_code=400, detail="至少選擇一個測試條件")
 
-    # 驗證所有 sop_id 存在
-    for sop_id in body.conditions:
-        if not get_standard(sop_id):
-            raise HTTPException(status_code=400, detail=f"無效的測試條件：{sop_id}")
+    _assert_known_conditions(body.conditions)
 
     # 預約治具數量必須為正：負數會在轉為 reserved 借出時灌大可借量（繞過 create_loan 的守衛）
     if any(fi.quantity <= 0 for fi in body.fixtures):
@@ -386,6 +394,29 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
         # 沒帶狀態的修改（補備註）不受影響
         if body.status is not None and s.status in CLOSED_STATUSES:
             raise HTTPException(status_code=409, detail=f"排程已是「{s.status}」，不能再改狀態")
+        if body.status is not None and body.status not in SETTABLE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不能把排程改成「{body.status}」，只能改成：{'、'.join(SETTABLE_STATUSES)}",
+            )
+        # 完成排程會讓設備直接降溫，等於跳過緊急停止後的「確認安全」
+        if (
+            body.status == ScheduleStatus.DONE
+            and s.status == ScheduleStatus.RUNNING
+            and (cache.get(s.device_id) or {}).get("status") == "EMERGENCY"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"{s.device_id} 正在緊急停止中，請先到設備頁確認安全，再把排程改成已完成",
+            )
+
+        # 只改其中一個時間時，另一個用排程原本的
+        new_start = _to_naive_utc(body.start_time) or s.start_time
+        new_end = _to_naive_utc(body.end_time) or s.end_time
+        # 沒有要改時間就不查：以前存進去的顛倒時段不能反過來擋住取消或補備註
+        time_changed = body.start_time is not None or body.end_time is not None
+        if time_changed and new_start and new_end and new_end <= new_start:
+            raise HTTPException(status_code=400, detail="結束時間必須晚於開始時間")
 
         if body.note is not None:
             s.note = body.note
@@ -447,8 +478,6 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
             original_status = s.status
             original_device_id = s.device_id
             new_device_id = body.device_id or s.device_id
-            new_start = _to_naive_utc(body.start_time) or s.start_time
-            new_end = _to_naive_utc(body.end_time) or s.end_time
             s.device_id = new_device_id
             s.start_time = new_start
             s.end_time = new_end
@@ -466,8 +495,6 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
 
         else:
             new_device_id = body.device_id if body.device_id is not None else s.device_id
-            new_start = _to_naive_utc(body.start_time) if body.start_time is not None else s.start_time
-            new_end = _to_naive_utc(body.end_time) if body.end_time is not None else s.end_time
             if _slot_changed(body) and s.status == ScheduleStatus.RUNNING:
                 raise HTTPException(
                     status_code=409,
@@ -498,7 +525,7 @@ def _patch_schedule_db(schedule_id: int, body: "SchedulePatch", user_id, role, c
                     ScheduleStatus.CANCELLED: "CANCEL",
                     ScheduleStatus.DONE: "DONE",
                 }
-                action = action_map.get(body.status, "UPDATE")
+                action = action_map[body.status]
                 log_audit(db, str(user_id or "unknown"), role, action, "schedule", schedule_id,
                           f"{s.project_number} / {s.sample_name}")
             db.commit()

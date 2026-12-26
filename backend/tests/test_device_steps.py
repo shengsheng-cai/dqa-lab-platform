@@ -15,7 +15,9 @@ import pytest
 from app.device_state import DeviceStateManager
 from app.devices import build_device_list
 from app.models import DeviceState
-from app.simulator import _apply_simulated_item_with_retry, _sim_handle_running
+from app.simulator import (
+    _apply_simulated_item_with_retry, _sim_handle_running, phases_of_condition,
+)
 from app.standards import STANDARDS_AND_SOPS
 
 DEVICE = "CH-01"
@@ -131,10 +133,22 @@ def test_cycle_steps_follow_the_simulator(lab):
 
 @pytest.mark.parametrize("sop_id", sorted(STANDARDS_AND_SOPS))
 def test_every_condition_finishes_with_all_auto_steps_done(lab, sop_id):
-    """每個測試條件自然跑完，自動步驟都要打滿、人工步驟一個都不能代勾。"""
+    """每個測試條件自然跑完，自動步驟都要打滿、人工步驟一個都不能代勾。
+
+    順路記下真的經過哪些相位：手動跳相位只准跳到這些，多一個少一個都不對。
+    """
     client, _Session, states = lab
     _start(client, sop_id)
-    _Clock(states).run_to("done")
+    passed = []
+
+    def finished(item):
+        if item["sim_phase"] not in passed:
+            passed.append(item["sim_phase"])
+        return item["sim_phase"] == "done"
+
+    _Clock(states).run_until(finished)
+
+    assert ["idle", *phases_of_condition(sop_id), "stabilize", "done"] == passed
 
     auto = [s["step_id"] for s in STANDARDS_AND_SOPS[sop_id]["steps"] if s.get("auto_trigger")]
     assert _done(states) == auto
@@ -166,6 +180,35 @@ def test_jumping_to_a_dwell_waits_for_the_temperature(lab):
     assert _done(states) == [1]
     clock.step()
     assert _done(states) == [1, 2]
+
+
+@pytest.mark.parametrize("sop_id, missing", [
+    ("iec60068_ba_+85_16h", ["ramp_to_low", "ramp_to_low2", "dwell_low"]),
+    (COLD, ["ramp_to_high", "ramp_to_low2", "dwell_low"]),
+    ("iec60068_db_25_55_6cycle", ["ramp_to_low"]),
+    (CYCLE, []),
+])
+def test_cannot_jump_to_a_phase_the_condition_does_not_have(lab, sop_id, missing):
+    """跳到沒有的相位，模擬器會拿不存在的溫度去算而停掉，其他設備也跟著停。"""
+    client, _Session, states = lab
+    _start(client, sop_id)
+    for phase in [*missing, "stabilize", "亂寫"]:
+        resp = client.post(f"/api/devices/{DEVICE}/set-phase", json={"phase": phase})
+        assert resp.status_code == 400, f"{phase} 不該放行"
+        assert phase in resp.json()["detail"]
+        assert states[DEVICE]["sim_phase"] == "idle"
+
+    for phase in phases_of_condition(sop_id):
+        _ok(client.post(f"/api/devices/{DEVICE}/set-phase", json={"phase": phase}))
+        assert states[DEVICE]["sim_phase"] == phase
+        _Clock(states).step()
+
+
+def test_jumping_a_phase_on_an_idle_device_says_it_is_not_running(lab):
+    client, _Session, _states = lab
+    resp = client.post(f"/api/devices/{DEVICE}/set-phase", json={"phase": "ramp_to_low2"})
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "設備未在執行中"
 
 
 def test_unchecked_auto_step_is_not_checked_again_every_second(lab):

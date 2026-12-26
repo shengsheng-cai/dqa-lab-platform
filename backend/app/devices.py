@@ -15,6 +15,7 @@ from .auth import require_admin, current_user
 from .auto_steps import step_ids
 from .audit_log import log_audit
 from .schedule_service import list_running_schedules
+from .simulator import phases_of_condition
 
 logger = logging.getLogger("app")
 
@@ -389,17 +390,18 @@ class SetPhasePayload(BaseModel):
     phase: str
 
 
-_VALID_PHASES = {
-    "ramp_to_low", "ramp_to_high", "dwell_high",
-    "ramp_to_low2", "dwell_low", "ramp_to_ambient",
-}
-
-
 _RUNNING_STATUSES = ("RUNNING", "PAUSED")
 
 
 def _not_running_error() -> HTTPException:
     return HTTPException(status_code=400, detail="設備未在執行中")
+
+
+def _get_running_device(states, device_id: str) -> dict:
+    device = _get_device(states, device_id)
+    if device.get("status") not in _RUNNING_STATUSES:
+        raise _not_running_error()
+    return device
 
 
 async def _advance_running(states, device_id: str, **changes):
@@ -416,9 +418,13 @@ async def _advance_running(states, device_id: str, **changes):
 async def set_phase(device_id: str, payload: SetPhasePayload, request: Request, _: None = Depends(require_admin)):
     """管理員手動跳相位（用於 demo / 手動接管）"""
     states = request.app.state.DEVICE_STATE
-    _get_device(states, device_id)
-    if payload.phase not in _VALID_PHASES:
-        raise HTTPException(status_code=400, detail=f"無效的 phase：{payload.phase}")
+    device = _get_running_device(states, device_id)
+    phases = phases_of_condition(device.get("standard_id"))
+    if payload.phase not in phases:
+        raise HTTPException(
+            status_code=400,
+            detail=f"這個測試沒有 {payload.phase} 相位，只能跳到：{'、'.join(phases)}",
+        )
     await _advance_running(states, device_id, sim_phase=payload.phase, jumped=True)
     return {"status": "success", "sim_phase": payload.phase}
 
@@ -427,9 +433,7 @@ async def set_phase(device_id: str, payload: SetPhasePayload, request: Request, 
 async def update_progress(device_id: str, payload: ProgressPayload, request: Request, _: None = Depends(require_admin)):
     """勾選或取消一個步驟；取消時後面的步驟一起清掉，因為後面是建立在這一步之上的。"""
     states = request.app.state.DEVICE_STATE
-    device = _get_device(states, device_id)
-    if device.get("status") not in _RUNNING_STATUSES:
-        raise _not_running_error()
+    device = _get_running_device(states, device_id)
     steps = step_ids(device)
     if payload.step_id not in steps:
         raise HTTPException(status_code=404, detail=f"這個測試沒有步驟 {payload.step_id}")
@@ -481,7 +485,8 @@ async def pause_test(device_id: str, request: Request, _: None = Depends(require
 async def normal_stop(device_id: str, request: Request, _: None = Depends(require_admin)):
     states = request.app.state.DEVICE_STATE
     _get_device(states, device_id)
-    result = await states.finish(device_id)
+    # 緊急停止後的「確認安全，開始降溫」也是送到這裡，全系統只有這個入口能離開緊急停止
+    result = await states.finish(device_id, safety_confirmed=True)
     if not result.changed:
         raise HTTPException(status_code=400, detail=f"{device_id} 非執行中狀態，無法停止")
     return {"status": "success"}

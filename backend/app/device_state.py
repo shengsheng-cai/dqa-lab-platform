@@ -465,15 +465,19 @@ class DeviceStateManager(Mapping[str, Mapping[str, Any]]):
         *,
         cancelled: bool = False,
         notify: bool = True,
+        safety_confirmed: bool = False,
     ) -> TransitionResult:
-        """開始正常收尾：RUNNING/PAUSED(/EMERGENCY) → FINISHING。"""
+        """開始正常收尾：RUNNING/PAUSED → FINISHING。
+
+        緊急停止中只有人按了「確認安全」（safety_confirmed）才收，其他呼叫一律不動設備。
+        """
         lock = self._lock_for(device_id)
         if lock is None:
             return self._result(False, "missing", {}, {})
 
         async with lock:
             before = dict(self._cache[device_id])
-            allowed = ("RUNNING", "PAUSED") if cancelled else ("RUNNING", "PAUSED", "EMERGENCY")
+            allowed = ("RUNNING", "PAUSED", "EMERGENCY") if safety_confirmed else ("RUNNING", "PAUSED")
             if before.get("status") not in allowed:
                 return self._result(False, "invalid_status", before, before)
 

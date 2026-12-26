@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+import app.schedules as schedules_module
 from app.device_state import DeviceStateManager
 from app.models import (
     AuditLog,
@@ -23,6 +24,7 @@ from app.models import (
     Schedule,
     ScheduleStatus,
     SopExecution,
+    SopTemplate,
 )
 from app.schedule_service import (
     ScheduleStartActor,
@@ -788,19 +790,20 @@ def test_running_schedule_rejects_later_slot_edit(session_factory):
     assert states["CH-01"]["status"] == "RUNNING"
 
 
-def test_patch_done_returns_fixtures_and_stops_device(session_factory):
-    """PATCH → DONE 必須走完成 seam，歸還治具並讓執行中設備進入收尾。"""
-    Session = session_factory
+def _seed_running_with_loan(Session) -> tuple[int, int]:
     sid = _seed_confirmed(Session)
     loan_id = _seed_reserved_fixture(Session, sid)
     with Session() as db:
-        schedule = db.get(Schedule, sid)
-        schedule.status = ScheduleStatus.RUNNING
-        loan = db.get(FixtureLoan, loan_id)
-        loan.status = "loaned"
-        loan.loan_date = _now_utc_naive()
+        db.get(Schedule, sid).status = ScheduleStatus.RUNNING
+        db.get(FixtureLoan, loan_id).status = "loaned"
         db.commit()
+    return sid, loan_id
 
+
+def test_patch_done_returns_fixtures_and_stops_device(session_factory):
+    """PATCH → DONE 必須走完成 seam，歸還治具並讓執行中設備進入收尾。"""
+    Session = session_factory
+    sid, loan_id = _seed_running_with_loan(Session)
     states = _states({"CH-01": {"status": "RUNNING"}})
     client = _make_client(schedules_router, states)
     resp = client.patch(
@@ -815,6 +818,78 @@ def test_patch_done_returns_fixtures_and_stops_device(session_factory):
         loan = db.get(FixtureLoan, loan_id)
         assert loan.status == "returned"
         assert loan.return_date is not None
+
+
+def test_patch_done_during_emergency_stop_is_rejected(session_factory):
+    """緊急停止只能由人按「確認安全」離開，不能靠把排程改成已完成繞過去。"""
+    Session = session_factory
+    sid, loan_id = _seed_running_with_loan(Session)
+    states = _states({"CH-01": {"status": "EMERGENCY"}})
+    client = _make_client(schedules_router, states)
+
+    resp = client.patch(f"/api/schedules/{sid}", json={"status": ScheduleStatus.DONE})
+
+    assert resp.status_code == 409, resp.text
+    assert "CH-01" in resp.json()["detail"] and "緊急停止" in resp.json()["detail"]
+    assert states["CH-01"]["status"] == "EMERGENCY"
+    assert _status(Session, sid) == ScheduleStatus.RUNNING
+    assert _loan_status(Session, loan_id) == "loaned"
+
+
+def test_emergency_right_after_marking_done_still_needs_confirmation(session_factory):
+    """排程剛存成已完成、設備還沒開始降溫時按了緊急停止：設備要留在緊急停止，等人確認安全。"""
+    Session = session_factory
+    sid, _loan_id = _seed_running_with_loan(Session)
+    states = _states({"CH-01": {"status": "RUNNING"}})
+    client = _make_client(schedules_router, states)
+    save = schedules_module._patch_schedule_db
+
+    def save_then_emergency(*args):
+        saved = save(*args)
+        asyncio.run(states.emergency("CH-01"))
+        return saved
+
+    with patch("app.schedules._patch_schedule_db", side_effect=save_then_emergency):
+        resp = client.patch(f"/api/schedules/{sid}", json={"status": ScheduleStatus.DONE})
+
+    assert resp.status_code == 200, resp.text
+    assert states["CH-01"]["status"] == "EMERGENCY"
+
+
+def test_cancelling_during_emergency_stop_keeps_the_device_stopped(session_factory):
+    """取消排程照常可以，但設備要留在緊急停止等人確認。"""
+    Session = session_factory
+    sid, _loan_id = _seed_running_with_loan(Session)
+    states = _states({"CH-01": {"status": "EMERGENCY"}})
+    client = _make_client(schedules_router, states)
+
+    resp = client.patch(f"/api/schedules/{sid}", json={"status": ScheduleStatus.CANCELLED})
+
+    assert resp.status_code == 200, resp.text
+    assert states["CH-01"]["status"] == "EMERGENCY"
+
+
+@pytest.mark.parametrize("target", ["亂寫", "", ScheduleStatus.PENDING, ScheduleStatus.ERROR])
+@pytest.mark.parametrize("origin", [
+    ScheduleStatus.PENDING, ScheduleStatus.CONFIRMED, ScheduleStatus.RUNNING, ScheduleStatus.ERROR,
+])
+def test_patch_rejects_status_nobody_can_set(session_factory, origin, target):
+    """不認得的狀態，和只能由系統決定的「待審核」「異常」，都要報錯，不能回成功卻什麼都沒改。"""
+    Session = session_factory
+    sid = _seed_confirmed(Session)
+    with Session() as db:
+        db.get(Schedule, sid).status = origin
+        db.commit()
+    client = _make_client(schedules_router, _states({"CH-01": {"status": "IDLE"}}))
+
+    resp = client.patch(f"/api/schedules/{sid}", json={"status": target, "note": "新備註"})
+
+    assert resp.status_code == 400, resp.text
+    assert f"「{target}」" in resp.json()["detail"]
+    assert _audit_count(Session, sid, action="UPDATE") == 0
+    with Session() as db:
+        schedule = db.get(Schedule, sid)
+        assert (schedule.status, schedule.note) == (origin, None)
 
 
 @pytest.mark.parametrize("closed", [ScheduleStatus.DONE, ScheduleStatus.CANCELLED])
@@ -953,6 +1028,39 @@ def test_manual_start_sop_reverts_when_execution_insert_fails(session_factory):
 
     assert resp.status_code == 500, f"建紀錄失敗必須回報啟動失敗，實際 {resp.status_code}"
     assert states["CH-01"]["status"] == "IDLE", "啟動失敗卻沒把設備清回待機"
+
+
+def test_manual_start_rejects_unknown_condition(session_factory):
+    """法規表和 SOP 範本表都查不到的條件不能啟動，不然設備會跑一個沒有溫度、沒有步驟的測試。"""
+    Session = session_factory
+    states = _states({"CH-01": {"status": "IDLE"}})
+
+    resp = _make_client(sop_router, states).post(
+        "/start", json={"sop_id": "no_such_condition", "device_id": "CH-01"},
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert "no_such_condition" in resp.json()["detail"]
+    assert states["CH-01"]["status"] == "IDLE"
+    with Session() as db:
+        assert db.query(SopExecution).count() == 0
+
+
+def test_manual_start_accepts_condition_from_sop_templates(session_factory):
+    """只存在 SOP 範本表的條件仍然可以啟動，名稱用範本的。"""
+    Session = session_factory
+    with Session() as db:
+        db.add(SopTemplate(sop_id="lab_only", name="實驗室自訂", test_type="chamber", version="1"))
+        db.commit()
+    states = _states({"CH-01": {"status": "IDLE"}})
+
+    resp = _make_client(sop_router, states).post(
+        "/start", json={"sop_id": "lab_only", "device_id": "CH-01"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert states["CH-01"]["status"] == "RUNNING"
+    assert states["CH-01"]["running_sop_name"] == "實驗室自訂"
 
 
 def test_manual_start_sop_activates_schedule_atomically(session_factory):

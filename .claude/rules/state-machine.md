@@ -63,7 +63,8 @@ idle → ramp_to_low → ramp_to_high → dwell_high → ramp_to_low2 → dwell_
   `device_state.py` 的 `_exclude_idle_time`，不要只改其中一半。後端關了多久看最後一次存檔的時間（`updated_at`），
   睡眠看模擬器兩輪隔了多久。由 `backend/tests/test_pause_restart.py` 守著
 - 管理者可以手動跳相位（`POST /api/devices/{id}/set-phase`，Demo 與手動接管用），只收 RUNNING／PAUSED 的設備。
-  已知缺口：它只檢查相位名稱存在，不檢查這個測試條件有沒有那個相位，直接打 API 跳到不支援的相位會讓模擬器停掉
+  也只能跳到這個測試條件真的會經過的相位（`simulator.py` 的 `phases_of_condition`），其他回 400：跳到沒有的相位，
+  模擬器會拿不存在的溫度去算而停掉，所有設備跟著停
 
 ## 步驟勾選與手動模式
 
@@ -96,7 +97,10 @@ idle → ramp_to_low → ramp_to_high → dwell_high → ramp_to_low2 → dwell_
 - 已完成與已取消是終態（`schedule_service.CLOSED_STATUSES`），用 `PATCH` 再改狀態一律回 409 並說出
   目前是什麼狀態，備註仍可修改。詳情視窗打開後不會自己更新，所以確認或取消收到 409 時要重抓那一筆，換成最新狀態
 - 「立即開始」與條件確認走各自的端點，對已結案的排程回 400，視窗不會跟著更新
-- 已知缺口：後端沒擋緊急停止中直接改成已完成
+- 設備緊急停止中，不能把進行中的排程改成已完成（409）：完成會讓設備直接降溫，等於跳過「確認安全」。取消可以，設備會留在緊急停止。
+  離開緊急停止只有設備頁的正常停止一個入口：`finish` 要帶 `safety_confirmed=True` 才收緊急停止中的設備，其他呼叫不要帶
+- `PATCH` 只收人能決定的四種狀態：已確認、進行中、已完成、已取消（`schedules.py` 的 `SETTABLE_STATUSES`）。
+  「待審核」「異常」和不認得的字一律回 400，不能回成功卻什麼都沒改
 
 ## 治具借用狀態
 

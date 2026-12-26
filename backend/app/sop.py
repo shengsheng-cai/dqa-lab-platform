@@ -243,6 +243,10 @@ async def start_sop(request: Request, payload: Dict[str, Any] = Body(...), _: No
 
     ctx = await asyncio.to_thread(_load_start_context)
 
+    # 兩張表都查不到還照樣啟動的話，設備會跑一個沒有溫度、沒有步驟的測試
+    if not std_data and ctx["template_name"] is None:
+        raise HTTPException(status_code=400, detail=f"無效的測試條件：{sop_id}")
+
     # 檢查設備是否有排程進行中（IDLE 條件間隙仍不允許手動啟動）
     if ctx["running"]:
         note = running_condition_note(

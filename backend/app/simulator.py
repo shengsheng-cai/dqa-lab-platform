@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .models import SessionLocal, DeviceData, DeviceState
 from .standards import get_ramp_rate, get_standard
-from .utils import _now_utc_naive, ramp_rate_from_sop, round_reading, total_pause_seconds
+from .utils import _now_utc_naive, primary_setpoint, ramp_rate_from_sop, round_reading, total_pause_seconds
 from . import device_state
 from .schedule_service import (
     ConditionAdvance,
@@ -38,6 +38,39 @@ class _SimParams:
 
 
 # ── 模擬器輔助函數 ──────────────────────────────────────────────────────────
+
+
+def _setpoints(standard: Mapping) -> tuple[float, Optional[float]]:
+    """測試條件的（高溫, 低溫）；沒有低溫那端就是 None。"""
+    high = primary_setpoint(standard)
+    return AMBIENT_TEMP if high is None else high, standard.get("low_temperature")
+
+
+def _starts_with_cooling(low_temp: Optional[float]) -> bool:
+    return low_temp is not None and low_temp < AMBIENT_TEMP
+
+
+def is_two_temp(high_temp: float, low_temp: Optional[float]) -> bool:
+    return low_temp is not None and abs(high_temp - low_temp) > 0.1
+
+
+def phases_of_condition(sop_id: str) -> list[str]:
+    """這個測試條件會經過的升降溫與停留相位，照先後順序。
+
+    手動跳相位只能跳到這裡面的：跳到沒有的相位，模擬器會拿不存在的溫度去算而停掉。
+    """
+    high_temp, low_temp = _setpoints(get_standard(sop_id) or {})
+    two_temp = is_two_temp(high_temp, low_temp)
+    cooling = _starts_with_cooling(low_temp)
+    phases = ["ramp_to_low"] if cooling else []
+    # 只有低溫的測試到了低溫就直接停留，不會再升溫
+    if two_temp or not cooling:
+        phases.append("ramp_to_high")
+    phases.append("dwell_high")
+    if two_temp:
+        phases += ["ramp_to_low2", "dwell_low"]
+    phases.append("ramp_to_ambient")
+    return phases
 
 
 def _move_toward(current: float, target: float, max_change: float) -> float:
@@ -101,7 +134,7 @@ def _advance_sim_phase(
 
     # 首次啟動或從 idle 恢復
     if not sim_phase or sim_phase == "idle":
-        item["sim_phase"] = "ramp_to_low" if (p.low_temp is not None and p.low_temp < ambient) else "ramp_to_high"
+        item["sim_phase"] = "ramp_to_low" if _starts_with_cooling(p.low_temp) else "ramp_to_high"
         item["sim_cycle"] = 0
         sim_phase = item["sim_phase"]
         dwell_start_times.pop(device_id, None)
@@ -147,7 +180,7 @@ def _advance_sim_phase(
         new_temp = _move_toward(current_temp, p.low_temp, max_change)
         if abs(new_temp - p.low_temp) <= 0.1:
             new_temp = p.low_temp
-            if abs(p.high_temp - p.low_temp) <= 0.1:
+            if not is_two_temp(p.high_temp, p.low_temp):
                 # 單溫冷測：直接進入 dwell_high
                 item["sim_phase"] = "dwell_high"
                 _set_dwell_start("high", "dwell_high_start")
@@ -171,8 +204,7 @@ def _advance_sim_phase(
             _end_dwell(dwell_key, "dwell_high_start")
             item["dwell_half_fired"] = False
             # 兩溫循環：降至 low_temp；單溫：直接回常溫
-            is_two_temp = p.low_temp is not None and abs(p.high_temp - p.low_temp) > 0.1
-            item["sim_phase"] = "ramp_to_low2" if is_two_temp else "ramp_to_ambient"
+            item["sim_phase"] = "ramp_to_low2" if is_two_temp(p.high_temp, p.low_temp) else "ramp_to_ambient"
 
     elif sim_phase == "ramp_to_low2":
         new_temp = _move_toward(current_temp, p.low_temp, max_change)
@@ -220,15 +252,12 @@ async def _sim_handle_running(
     standard = get_standard(standard_id) if standard_id else None
     max_ramp_rate = get_ramp_rate(standard_id) if standard_id else 1.0
 
-    high_temp = AMBIENT_TEMP
-    low_temp = None
+    high_temp, low_temp = _setpoints(standard or {})
     dwell_seconds = 3600.0
     cycles = 1
     target_humi = None
 
     if standard:
-        high_temp = standard.get("high_temperature") or standard.get("target_temperature", AMBIENT_TEMP)
-        low_temp = standard.get("low_temperature")
         dwell_seconds = (standard.get("dwell_time_hours") or 1.0) * 3600.0
         cycles = standard.get("cycles") or 1
         target_humi = standard.get("humidity_rh_percent")

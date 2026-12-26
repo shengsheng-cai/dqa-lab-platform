@@ -159,3 +159,69 @@ def test_patch_overlap_on_other_device_is_allowed(admin_client):
     )
 
     assert resp.status_code == 200
+
+
+HOUR = datetime.timedelta(hours=1)
+
+
+def _slot(Session, schedule_id: int):
+    with Session() as db:
+        s = db.get(Schedule, schedule_id)
+        return s.start_time, s.end_time
+
+
+@pytest.mark.parametrize("origin, status", [
+    (ScheduleStatus.PENDING, ScheduleStatus.CONFIRMED),
+    (ScheduleStatus.PENDING, None),
+    (ScheduleStatus.CONFIRMED, None),
+    (ScheduleStatus.CONFIRMED, ScheduleStatus.CANCELLED),
+    (ScheduleStatus.CONFIRMED, ScheduleStatus.DONE),
+])
+@pytest.mark.parametrize("change", [
+    {"start_time": BASE + 5 * HOUR, "end_time": BASE + 2 * HOUR},
+    {"start_time": BASE + 5 * HOUR, "end_time": BASE + 5 * HOUR},
+    {"start_time": BASE + 9 * HOUR},
+    {"end_time": BASE - HOUR},
+])
+def test_patch_rejects_end_not_after_start(admin_client, origin, status, change):
+    """結束不能早於或等於開始；只改其中一個時，要跟原本留著的另一個比。"""
+    client, Session = admin_client
+    sid = _seed_schedule(Session, "CH-01", BASE, BASE + 8 * HOUR, status=origin)
+    body = {"device_id": "CH-01", **{key: value.isoformat() for key, value in change.items()}}
+    if status:
+        body["status"] = status
+
+    resp = client.patch(f"/api/schedules/{sid}", json=body)
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "結束時間必須晚於開始時間"
+    assert _slot(Session, sid) == (BASE, BASE + 8 * HOUR)
+
+
+def test_schedule_with_a_bad_old_slot_can_still_be_closed(admin_client):
+    """以前存進去的顛倒時段不能把排程卡死：沒有要改時間的操作照常可以。"""
+    client, Session = admin_client
+    sid = _seed_schedule(Session, "CH-01", BASE + HOUR, BASE)
+
+    assert client.patch(f"/api/schedules/{sid}", json={"note": "補充"}).status_code == 200
+    assert client.patch(
+        f"/api/schedules/{sid}", json={"status": ScheduleStatus.CANCELLED},
+    ).status_code == 200
+
+
+def test_preview_rejects_unknown_condition(admin_client):
+    """查不到的條件不能照樣算出一個時間；混在正確的條件裡也要擋，並說出是哪一個。"""
+    client, _Session = admin_client
+    resp = client.get(
+        "/api/schedules/preview",
+        params={"conditions": "iec60068_ab_-40_16h,no_such_condition"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "無效的測試條件：no_such_condition"
+
+
+def test_preview_still_works_for_known_condition(admin_client):
+    client, _Session = admin_client
+    resp = client.get("/api/schedules/preview", params={"conditions": "iec60068_ab_-40_16h"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["total_hours"] > 16
