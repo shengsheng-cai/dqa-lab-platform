@@ -173,7 +173,7 @@ async def my_route(...):
 - **退回統一在 `models.py` 做**（`configure_engine` 掛上），連線歸還時處理。用 `with SessionLocal() as db:`
   就有，各個存檔的地方不用自己補 `rollback()`
 - **另外建 engine 時要呼叫 `configure_engine`**（測試的 `conftest.py` 有），外鍵檢查也在裡面。Alembic 自己建的除外，
-  理由寫在那支函式裡
+  理由寫在那支函式裡。session 一律用 `make_session_factory` 建，正式與測試才會是同一份設定
 - 由 `backend/tests/test_failed_commit.py` 守著，用真的檔案資料庫、真的占住來驗
 
 ## Datetime 慣例

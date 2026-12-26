@@ -9,6 +9,7 @@
    - 設備狀態、模擬流程或採購單狀態：`.claude/rules/state-machine.md`
    - 前端元件或版面：`.claude/rules/frontend.md`
    - 測試、測試方式，或動到 `models.py` 與資料庫 schema：`.claude/rules/testing.md`
+   - QA 策略、風險計畫、追溯表、缺陷案例或 README 的 QA 證據：`.claude/rules/qa-documentation.md`
 4. 逐一檢查：
    - 是否混入與本次需求無關或非預期的修改
    - 是否遺留 TODO、debug print、假資料、憑證或敏感資訊
