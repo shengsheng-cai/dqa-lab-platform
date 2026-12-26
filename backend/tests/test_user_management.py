@@ -1,5 +1,5 @@
 """
-管理者不能把自己鎖在外面。
+管理者不能把自己鎖在外面，人員的姓名與角色也不能空白。
 
 停用自己、改掉自己的角色，都會立刻失去管理權限，而能登入的管理者通常只有一位，
 沒有別人可以從畫面上救回來。刪除自己、停用自己、改自己的角色三條路都要擋。
@@ -78,3 +78,32 @@ def test_admin_can_still_deactivate_and_change_role_of_others(admin_client):
 
     assert resp.status_code == 200
     assert _user(Session, OTHER) == ("別人", "工程師", False)
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u3000"])
+@pytest.mark.parametrize(("field", "label"), [("display_name", "姓名"), ("role", "角色")])
+def test_blank_name_or_role_is_rejected(admin_client, field, label, blank):
+    """姓名或角色空白，新增與編輯都要擋下，不留資料也不留稽核紀錄。"""
+    client, Session = admin_client
+    before = _user(Session, OTHER)
+    body = {"display_name": "新人", "role": "工程師", field: blank}
+
+    created = client.post("/api/auth/users", json=body)
+    updated = client.patch(f"/api/auth/users/{OTHER}", json=body)
+
+    for resp in (created, updated):
+        assert resp.status_code == 400
+        assert resp.json() == {"detail": f"{label}不能為空"}
+    assert _user(Session, OTHER) == before
+    with Session() as db:
+        assert db.query(User).count() == 2
+        assert db.query(AuditLog).count() == 0
+
+
+def test_named_user_can_be_created(admin_client):
+    client, Session = admin_client
+
+    resp = client.post("/api/auth/users", json={"display_name": "新人", "role": "工程師"})
+
+    assert resp.status_code == 201
+    assert _user(Session, resp.json()["id"]) == ("新人", "工程師", True)

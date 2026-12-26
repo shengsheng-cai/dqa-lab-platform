@@ -85,6 +85,12 @@ class MaintenanceOut(BaseModel):
 # ── 輸入檢查 ─────────────────────────────────────────────────────────────────
 
 
+def _require_device(device_id: str) -> None:
+    """只有清單裡的設備能新增紀錄。編輯與刪除本來就要先找到那筆紀錄，不用另外擋。"""
+    if device_id not in DEVICE_IDS:
+        raise HTTPException(status_code=404, detail=f"設備 {device_id} 不存在")
+
+
 def _require_text(value: Optional[str], label: str) -> None:
     """必填文字空白或只有空格就擋下。None 代表更新時沒有要改這一欄，不在這裡管。"""
     if value is not None and not value.strip():
@@ -126,6 +132,7 @@ def list_calibrations(device_id: str):
 @router.post("/api/devices/{device_id}/calibrations", response_model=CalibrationOut, status_code=201)
 def create_calibration(device_id: str, body: CalibrationCreate, request: Request, _: None = Depends(require_admin)):
     u = current_user(request)
+    _require_device(device_id)
     _require_text(body.created_by, "建立人")
     _require_interval(body.interval_days)
     with SessionLocal() as db:
@@ -221,6 +228,7 @@ def list_maintenances(device_id: str):
 @router.post("/api/devices/{device_id}/maintenances", response_model=MaintenanceOut, status_code=201)
 def create_maintenance(device_id: str, body: MaintenanceCreate, request: Request, _: None = Depends(require_admin)):
     u = current_user(request)
+    _require_device(device_id)
     _require_text(body.description, "說明")
     _require_text(body.performed_by, "執行人員")
     with SessionLocal() as db:

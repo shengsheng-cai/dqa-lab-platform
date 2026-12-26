@@ -347,6 +347,12 @@ class UserUpdateBody(BaseModel):
     is_active: Optional[bool] = None
 
 
+def _require_text(value: Optional[str], label: str) -> None:
+    """空白或只有空格就擋下。None 代表更新時沒有要改這一欄，不在這裡管。"""
+    if value is not None and not value.strip():
+        raise HTTPException(status_code=400, detail=f"{label}不能為空")
+
+
 @router.get("/api/auth/users", response_model=list[UserOut])
 def list_users(
     active_only: bool = False,
@@ -373,8 +379,8 @@ def list_users(
 
 @router.post("/api/auth/users", status_code=201, response_model=UserMeResponse)
 def create_user(body: UserCreateBody, request: Request, _: None = Depends(require_admin)):
-    if not body.role or not body.role.strip():
-        raise HTTPException(status_code=400, detail="角色不能為空")
+    _require_text(body.display_name, "姓名")
+    _require_text(body.role, "角色")
     u = current_user(request)
     with SessionLocal() as db:
         # username 自動產生，這類使用者不需要登入
@@ -398,6 +404,8 @@ def create_user(body: UserCreateBody, request: Request, _: None = Depends(requir
 
 @router.patch("/api/auth/users/{user_id}")
 def update_user(user_id: int, body: UserUpdateBody, request: Request, _: None = Depends(require_admin)):
+    _require_text(body.display_name, "姓名")
+    _require_text(body.role, "角色")
     u = current_user(request)
     with SessionLocal() as db:
         user = db.query(User).filter(User.id == user_id).first()
@@ -408,8 +416,6 @@ def update_user(user_id: int, body: UserUpdateBody, request: Request, _: None = 
             user.display_name = body.display_name
             changes.append(f"名稱→{body.display_name}")
         if body.role is not None:
-            if not body.role.strip():
-                raise HTTPException(status_code=400, detail="角色不能為空")
             if body.role != user.role:
                 # 停用自己、改自己的角色都會立刻失去管理權限，沒有別的管理者就救不回來
                 if user_id == u.user_id:

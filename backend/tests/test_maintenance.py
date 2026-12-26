@@ -8,6 +8,7 @@ import datetime
 
 import pytest
 
+from app.constants import DEVICE_IDS
 from app.devices_maintenance import router as maintenance_router
 from app.models import AuditLog
 
@@ -545,3 +546,17 @@ def test_smallest_valid_interval_is_accepted(admin_client):
     url = f"/api/devices/CH-01/calibrations/{created['id']}"
     assert admin_client.put(url, json={"interval_days": 180}).json()["interval_days"] == 180
     assert admin_client.put(url, json={"interval_days": 1}).json()["interval_days"] == 1
+
+
+@pytest.mark.parametrize(("kind", "payload"), [("calibrations", CALIBRATION), ("maintenances", MAINTENANCE)])
+def test_record_for_unknown_device_is_rejected(admin_client, kind, payload):
+    """不存在的設備不能新增紀錄，清單裡的每一台照常可以。"""
+    url = f"/api/devices/CH-99/{kind}"
+
+    resp = admin_client.post(url, json=payload)
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "設備 CH-99 不存在"}
+    assert admin_client.get(url).json() == []
+
+    for device_id in DEVICE_IDS:
+        assert admin_client.post(f"/api/devices/{device_id}/{kind}", json=payload).status_code == 201
