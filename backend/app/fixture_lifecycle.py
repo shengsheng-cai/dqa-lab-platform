@@ -36,6 +36,7 @@ LOAN_DAMAGED = "damaged"
 LOAN_LOST = "lost"
 
 ACTIVE_LOAN_STATUSES = (LOAN_LOANED, LOAN_RESERVED)
+_ENDED_LOAN_LABELS = {LOAN_RETURNED: "已歸還", LOAN_DAMAGED: "損壞", LOAN_LOST: "遺失"}
 
 _SQLITE_LOCK_RETRY_SECONDS = 5.0
 _SQLITE_LOCK_POLL_SECONDS = 0.01
@@ -131,7 +132,7 @@ def assert_stock_available(db, needed: dict[int, int]) -> None:
         fixture = fixtures.get(fixture_id)
         if fixture is None:
             raise HTTPException(status_code=404, detail=f"治具不存在（#{fixture_id}）")
-        _assert_fixture_not_deleted(fixture)
+        assert_fixture_not_deleted(fixture)
         available = stock_counts(fixture, loan_map).available
         if available < quantity:
             raise HTTPException(
@@ -150,6 +151,13 @@ def require_nonnegative_quantity(quantity: int, label: str = "庫存數量") -> 
     return quantity
 
 
+def assert_loan_open(loan: FixtureLoan) -> None:
+    """HTTP route guard：已經結束的借用沒有期限可延。"""
+    if loan.status not in ACTIVE_LOAN_STATUSES:
+        ended = _ENDED_LOAN_LABELS.get(loan.status, f"結束（{loan.status}）")
+        raise HTTPException(status_code=400, detail=f"這筆借用已經是「{ended}」，不能再延期")
+
+
 def set_fixture_quantity(fixture: Fixture, quantity: int) -> int:
     """設定總庫存；所有寫入路徑都必須經過這道非負數守衛。"""
     fixture.total_quantity = require_nonnegative_quantity(quantity)
@@ -166,8 +174,8 @@ def _fixture_name(fixture: Fixture) -> str:
     return f"{fixture.interface_type} — {fixture.form_factor}"
 
 
-def _assert_fixture_not_deleted(fixture: Fixture) -> None:
-    """HTTP route guard：已刪除的治具不能再盤點、更正舊盤點、借出或預約。
+def assert_fixture_not_deleted(fixture: Fixture) -> None:
+    """HTTP route guard：已刪除的治具不能再盤點、借出、採購或做其他修改。
 
     治具刪除後資料列和數量都還在，只是清單上看不到；照樣存的話，改到的是沒有人看得到的庫存，
     或是預約到現場已經沒有的治具。
@@ -175,7 +183,7 @@ def _assert_fixture_not_deleted(fixture: Fixture) -> None:
     if not fixture.is_active:
         raise HTTPException(
             status_code=404,
-            detail=f"{_fixture_name(fixture)} 已經被刪除，不能再盤點、改盤點數量、借出或預約",
+            detail=f"{_fixture_name(fixture)} 已經被刪除，不能再使用",
         )
 
 
@@ -192,7 +200,7 @@ def record_inventory_count(
     盤點填的是現場數到的數量。有借出或預約在外時，現場數不到那幾件，照數到的覆寫總數會把
     還在外面的從庫存裡扣掉，歸還後也回不來，所以直接拒絕；確定要改總數的走編輯治具。
     """
-    _assert_fixture_not_deleted(fixture)
+    assert_fixture_not_deleted(fixture)
     require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     counts = stock_counts(fixture, build_loan_qty_map(db, [fixture.id]))
     if counts.units_out:
@@ -263,7 +271,7 @@ def update_inventory_log_count(
     後來又盤過一次的，庫存已經以那次為準，這裡只改紀錄。
     數字沒變就不算修改：不用填原因，也不留任何紀錄。
     """
-    _assert_fixture_not_deleted(fixture)
+    assert_fixture_not_deleted(fixture)
     require_nonnegative_quantity(actual_quantity, f"{_fixture_name(fixture)} 的盤點數量")
     recounted_later = (
         db.query(FixtureInventoryLog.id)

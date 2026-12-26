@@ -212,6 +212,23 @@ def test_arrival_rejected_when_fixture_was_deleted(admin_client):
     assert client.delete(f"/api/purchase-orders/{order_id}").status_code == 200
 
 
+def test_deleted_fixture_cannot_be_purchased(admin_client):
+    """已刪除的治具不能再開採購單：貨到了也入不了庫。"""
+    client, Session = admin_client
+    with Session() as db:
+        fixture = _seed_fixture(db)
+        fixture.is_active = False
+        db.commit()
+        fixture_id = fixture.id
+
+    resp = client.post("/api/purchase-orders/", json={"fixture_id": fixture_id, "quantity": 2})
+
+    assert resp.status_code == 404, resp.text
+    assert "已經被刪除" in resp.json()["detail"]
+    with Session() as db:
+        assert db.query(PurchaseOrder).count() == 0
+
+
 def test_cancelled_order_is_terminal_and_cannot_be_deleted(admin_client):
     """取消單保留作結案紀錄，不可重開或刪除。"""
     client, Session = admin_client

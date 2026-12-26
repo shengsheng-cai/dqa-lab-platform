@@ -211,6 +211,44 @@ def test_create_loan_rejects_unknown_borrower(admin_client):
     assert resp.json()["detail"] == "使用者不存在"
 
 
+def _extend(client, loan_id: int):
+    return client.post(
+        f"/api/fixtures/loans/{loan_id}/extend",
+        json={"new_due_date": "2030-01-01T00:00:00Z", "reason": "還要用"},
+    )
+
+
+def _only_loan(Session) -> tuple[int, datetime.datetime | None, str | None]:
+    with Session() as db:
+        loan = db.query(FixtureLoan).one()
+        return loan.id, loan.due_date, loan.extension_note
+
+
+@pytest.mark.parametrize("status, label", [
+    ("returned", "已歸還"), ("damaged", "損壞"), ("lost", "遺失"),
+])
+def test_ended_loan_cannot_be_extended(admin_client, status, label):
+    """已經結束的借用沒有期限可延，要說出它是怎麼結束的。"""
+    client, Session = admin_client
+    _seed_fixture_with_loan(Session, status)
+    before = _only_loan(Session)
+
+    resp = _extend(client, before[0])
+
+    assert resp.status_code == 400, resp.text
+    assert label in resp.json()["detail"]
+    assert _only_loan(Session) == before
+
+
+@pytest.mark.parametrize("status", ["loaned", "reserved"])
+def test_open_loan_can_still_be_extended(admin_client, status):
+    client, Session = admin_client
+    _seed_fixture_with_loan(Session, status)
+
+    assert _extend(client, _only_loan(Session)[0]).status_code == 200
+    assert _only_loan(Session)[1] == datetime.datetime(2030, 1, 1)
+
+
 def _seed_plain_fixture(Session, total_quantity: int = 5) -> int:
     with Session() as db:
         fixture = Fixture(
@@ -981,6 +1019,20 @@ def _assert_keeper_is_chen(Session, fixture_id: int) -> None:
         fixture = db.query(Fixture).filter(Fixture.id == fixture_id).first()
         assert fixture.keeper_name == "陳工"
         assert fixture.keeper_user_id == 2
+
+
+@pytest.mark.parametrize("keeper_user_id", [2, None])
+def test_deleted_fixture_keeper_cannot_be_changed(admin_client, keeper_user_id):
+    """已刪除的治具清單上看不到，設定或清除保管人都要擋。"""
+    client, Session = admin_client
+    fixture_id = _seed_keeper_fixture(client, Session)
+    assert client.delete(f"/api/fixtures/{fixture_id}").status_code == 200
+
+    resp = client.patch(f"/api/fixtures/{fixture_id}/keeper", json={"keeper_user_id": keeper_user_id})
+
+    assert resp.status_code == 404, resp.text
+    assert "已經被刪除" in resp.json()["detail"]
+    _assert_keeper_is_chen(Session, fixture_id)
 
 
 @pytest.mark.parametrize("missing_user_id", [999, 0])

@@ -5,7 +5,7 @@ from .models import SessionLocal, PurchaseOrder, Fixture
 from .auth import require_admin, current_user
 from .utils import _now_utc_naive
 from .audit_log import log_audit
-from .fixture_lifecycle import adjust_fixture_quantity
+from .fixture_lifecycle import adjust_fixture_quantity, assert_fixture_not_deleted
 
 router = APIRouter(prefix="/api/purchase-orders", tags=["purchase-orders"])
 
@@ -92,6 +92,7 @@ def create_purchase_order(body: PurchaseOrderCreate, request: Request, _: None =
         fixture = db.query(Fixture).filter(Fixture.id == body.fixture_id).first()
         if not fixture:
             raise HTTPException(status_code=404, detail="治具不存在")
+        assert_fixture_not_deleted(fixture)
 
         total_price = (
             round(body.unit_price * body.quantity, 2)

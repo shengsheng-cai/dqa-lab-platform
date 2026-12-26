@@ -29,6 +29,8 @@ from .fixture_lifecycle import (
     CountCorrection,
     acquire_fixture_allocation_lock,
     apply_inventory_batch,
+    assert_fixture_not_deleted,
+    assert_loan_open,
     create_manual_loan,
     delete_inventory_log as _delete_inventory_log,
     fetch_fixtures_map as _fetch_fixtures_map,
@@ -645,6 +647,7 @@ def extend_loan(loan_id: int, body: ExtensionRequest, request: Request, _: None 
         loan = db.query(FixtureLoan).filter(FixtureLoan.id == loan_id).first()
         if not loan:
             raise HTTPException(status_code=404, detail="借出紀錄不存在")
+        assert_loan_open(loan)
 
         old_due = loan.due_date.isoformat() if loan.due_date else "未設定"
         new_due = _to_naive_utc(body.new_due_date)
@@ -668,6 +671,7 @@ def set_keeper(fixture_id: int, body: SetKeeperBody, request: Request, _: None =
         f = db.query(Fixture).filter(Fixture.id == fixture_id).first()
         if not f:
             raise HTTPException(status_code=404, detail="治具不存在")
+        assert_fixture_not_deleted(f)
 
         # null 才是清除；其他編號（含 0）都要先確認真的有這個人，不然存檔時會被外鍵擋成 500
         keeper = None
