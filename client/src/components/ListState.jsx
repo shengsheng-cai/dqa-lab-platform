@@ -19,10 +19,16 @@ const retryBtn = {
   cursor: "pointer",
 };
 
-function RetryButton({ onClick, style }) {
+/** reading 時用 aria-disabled 不用 disabled：真的停用的話，剛按下去的人會失去焦點 */
+function RetryButton({ onClick, style, reading = false }) {
   return (
-    <button type="button" onClick={onClick} style={style ? { ...retryBtn, ...style } : retryBtn}>
-      重試
+    <button
+      type="button"
+      onClick={reading ? undefined : onClick}
+      aria-disabled={reading}
+      style={style ? { ...retryBtn, ...style } : retryBtn}
+    >
+      {reading ? "讀取中…" : "重試"}
     </button>
   );
 }
@@ -104,6 +110,24 @@ export function UnknownStat({ label, error, style }) {
     >
       ⚠ —
     </span>
+  );
+}
+
+/**
+ * 寫入沒收到回應、清單又讀不回來時，請人先按「重試」。
+ *
+ * 旁邊已經有原因和「重試」（ListState、StaleBanner）時只給 style 就好；那些被視窗蓋住時，
+ * 才要把 error、onRetry、reading 一起給，不然人看不到為什麼，也看不出按下去有沒有在讀。
+ */
+export function RetryFirstNotice({ error, onRetry, reading, style }) {
+  return (
+    <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, color: C.warning, fontSize: 12, ...style }}>
+      <span>
+        剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再新增或編輯。
+        {error && `讀取失敗：${error}`}
+      </span>
+      {onRetry && <RetryButton onClick={onRetry} reading={reading} style={{ flexShrink: 0 }} />}
+    </div>
   );
 }
 

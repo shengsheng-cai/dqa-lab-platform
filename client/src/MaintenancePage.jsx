@@ -22,7 +22,8 @@ import { isPositiveInteger } from "./utils/validation";
 import { C } from "./styles/theme";
 import { btnRowDanger, btnRowAction, btnSecondary, rowActions } from "./styles/common";
 import { describeLoadError } from "./utils/loadError";
-import { ListStateRow, StaleBanner } from "./components/ListState";
+import { MAYBE_SAVED } from "./utils/lostResponse";
+import { ListStateRow, RetryFirstNotice, StaleBanner } from "./components/ListState";
 
 const pickerStyle = {
   background: C.bg,
@@ -86,10 +87,30 @@ function DateTimeFieldRow({ label, value, onChange }) {
   );
 }
 
+/**
+ * 會打開視窗、但有時要先鎖住的按鈕。用 aria-disabled 不用 disabled：按 Esc 關掉視窗時
+ * 焦點要還給這顆，真的停用就收不到，會掉回頁面最上面。
+ */
+function LockableButton({ locked, onClick, style, children }) {
+  return (
+    <button
+      onClick={() => { if (!locked) onClick(); }}
+      aria-disabled={locked}
+      style={{ ...style, ...(locked && disabledStyle) }}
+    >
+      {children}
+    </button>
+  );
+}
+
 /** 校驗與維護的編號各編各的，要連類型一起才認得出是哪一筆。 */
 const recordKey = (type, record) => `${type}/${record?.id ?? "new"}`;
 
-const NOTHING_READ = { records: [], error: "", loaded: false };
+// reading 是重抓還沒回來；換設備後的第一次讀取看 loaded
+const NOTHING_READ = { records: [], error: "", loaded: false, reading: false };
+
+// 表單蓋住清單，看不出清單更新了沒，所以更新好之後要換成這句
+const CHECK_LIST = "剛才那次可能已經存好了。清單已經更新，請先關掉表單看有沒有存到，再決定要不要重送";
 
 /**
  * 讀某一台設備的一張紀錄表。校驗與維護各用一次，各自記自己的失敗原因：
@@ -102,6 +123,9 @@ const NOTHING_READ = { records: [], error: "", loaded: false };
 function useDeviceRecords(deviceId, kind, active) {
   const [result, setResult] = useState({ deviceId, ...NOTHING_READ });
   const [reloadKey, setReloadKey] = useState(0);
+  // 寫入沒收到回應、之後又還沒讀到最新清單的設備。這時手上的內容可能是舊的，先不能再新增或編輯。
+  // 記設備而不是只記有沒有：換到別台再換回來，還是要先讀到才算數。
+  const [unconfirmedDevices, setUnconfirmedDevices] = useState([]);
 
   // 換設備時先清掉手上的資料：讀取失敗時會保留上次讀到的內容，沒清的話那份會是
   // 「上一台設備的紀錄」掛在新設備底下，比空白更難發現。
@@ -112,15 +136,20 @@ function useDeviceRecords(deviceId, kind, active) {
     let cancelled = false;
     api.get(`/api/devices/${deviceId}/${kind}`)
       .then((res) => {
-        if (!cancelled) setResult({ deviceId, records: res.data, error: "", loaded: true });
+        if (cancelled) return;
+        setResult({ deviceId, records: res.data, error: "", loaded: true, reading: false });
+        setUnconfirmedDevices((prev) => prev.filter((id) => id !== deviceId));
       })
       .catch((e) => {
-        if (!cancelled) setResult((prev) => ({ ...prev, error: describeLoadError(e), loaded: true }));
+        if (!cancelled) setResult((prev) => ({ ...prev, error: describeLoadError(e), loaded: true, reading: false }));
       });
     return () => { cancelled = true; };
   }, [active, deviceId, kind, reloadKey]);
 
-  const reload = () => setReloadKey((k) => k + 1);
+  const reload = () => {
+    setResult((prev) => ({ ...prev, reading: true }));
+    setReloadKey((k) => k + 1);
+  };
 
   // 存好後先換掉那一列，不等重新讀取：重讀失敗時舊資料會留在畫面上，再按編輯就會
   // 帶出改之前的內容，一儲存又寫回去。用編號找，存檔途中換了設備就找不到，不會放錯台。
@@ -128,7 +157,14 @@ function useDeviceRecords(deviceId, kind, active) {
     ...prev, records: prev.records.map((r) => (r.id === saved.id ? saved : r)),
   }));
 
-  return { ...result, reload, replaceRecord };
+  const markUnconfirmed = (id) => setUnconfirmedDevices((prev) => [...prev, id]);
+
+  const unconfirmed = unconfirmedDevices.includes(deviceId);
+  return {
+    ...result, reload, replaceRecord, markUnconfirmed, unconfirmed,
+    // 沒有 error 代表第一次重抓還沒回來，那時還沒有「重試」可以按
+    mustRetry: unconfirmed && result.error !== "",
+  };
 }
 
 export default function MaintenancePage({ active, role, onCalibrationChange }) {
@@ -142,6 +178,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
   const [form, setForm] = useState({});
   const [savingKey, setSavingKey] = useState(null); // 正在存的是哪一筆，沒在存就是 null
   const saving = savingKey !== null;
+  const [maybeSaved, setMaybeSaved] = useState(false); // 畫面上這張表單送出過，但沒收到回應
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { record, type }
   const currentForm = useRef(0); // 每開一次表單就換號，晚存完的那次才認得出畫面上的已經不是自己那張
@@ -151,6 +188,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     setModalType(type);
     setEditItem(item);
     setForm(values);
+    setMaybeSaved(false);
     setShowModal(true);
   };
 
@@ -172,6 +210,9 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       : { maintenance_date: toLocalDateTimeInput(item.maintenance_date), maintenance_type: item.maintenance_type, description: item.description, performed_by: item.performed_by, next_maintenance_date: toDateOnlyInput(item.next_maintenance_date) }
     );
   };
+
+  const tables = { calibrations, maintenances };
+  const formTable = tables[modalType];
 
   const handleSave = async () => {
     // 這次的日期要排第一個，下面拿它跟下次日期比
@@ -200,9 +241,9 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       return;
     }
 
-    const table = modalType === "calibrations" ? calibrations : maintenances;
     const submitted = currentForm.current;
     setSavingKey(recordKey(modalType, editItem));
+    setMaybeSaved(false);
     try {
       const payload = { ...form };
       if (modalType === "calibrations") {
@@ -216,17 +257,26 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
 
       if (editItem) {
         const { data: saved } = await api.put(`/api/devices/${selectedDevice}/${modalType}/${editItem.id}`, payload);
-        table.replaceRecord(saved);
+        formTable.replaceRecord(saved);
         showToast("更新成功", "success");
       } else {
         await api.post(`/api/devices/${selectedDevice}/${modalType}`, payload);
         showToast("新增成功", "success");
       }
       if (submitted === currentForm.current) setShowModal(false);
-      table.reload();
+      formTable.reload();
       onCalibrationChange?.();
     } catch (e) {
-      showToast(e.response?.data?.detail || "操作失敗", "error");
+      // 可能已經存好，清單要重讀，不然再按編輯會帶出存檔前的內容
+      if (!e.response) {
+        showToast(MAYBE_SAVED, "error", 8000);
+        if (submitted === currentForm.current) setMaybeSaved(true);
+        formTable.markUnconfirmed(selectedDevice);
+        formTable.reload();
+        onCalibrationChange?.();
+        return;
+      }
+      showToast(e.response.data?.detail || "操作失敗", "error");
     } finally {
       setSavingKey(null);
     }
@@ -257,7 +307,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       // 只收掉這一筆的確認視窗：途中可能已經取消，到別台開了另一筆的
       setDeleteTarget((current) =>
         current?.type === type && current.record.id === record.id ? null : current);
-      (type === "calibrations" ? calibrations : maintenances).reload();
+      tables[type].reload();
       onCalibrationChange?.();
     } catch (e) {
       showToast(e.response?.data?.detail || "刪除失敗", "error");
@@ -267,24 +317,29 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
   };
 
   // 還沒存完時那一列仍是舊內容，這時重開同一筆，存完再儲存就會寫回去。
-  // 用 aria-disabled 不用 disabled：按 Esc 關掉視窗時焦點要還給這顆，真的停用就收不到，會掉回頁面最上面
-  const editButton = (record, type) => {
-    const locked = savingKey === recordKey(type, record);
-    return (
-      <button
-        onClick={() => { if (!locked) openEdit(record, type); }}
-        aria-disabled={locked}
-        style={{ ...btnRowAction, background: C.surfaceHover, ...(locked && disabledStyle) }}
-      >
-        編輯
-      </button>
-    );
-  };
+  // 沒收到回應、清單也還沒讀到最新時同理，而且不知道影響到哪一筆，所以整張表一起鎖。
+  const editButton = (record, type) => (
+    <LockableButton
+      locked={tables[type].unconfirmed || savingKey === recordKey(type, record)}
+      onClick={() => openEdit(record, type)}
+      style={{ ...btnRowAction, background: C.surfaceHover }}
+    >
+      編輯
+    </LockableButton>
+  );
+
+  // 沒收到回應又還沒讀到最新清單時不能新增，不然會變成兩筆
+  const createButton = (type) => (
+    <LockableButton locked={tables[type].unconfirmed} onClick={() => openCreate(type)} style={btnSecondary}>
+      + 新增
+    </LockableButton>
+  );
 
   const thS = { padding: "6px 10px", textAlign: "left", color: C.textMuted, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.border}` };
   const tdS = { padding: "6px 10px", fontSize: 11, color: C.textPrimary, borderBottom: `1px solid ${C.surfaceHover}` };
   const sectionHeader = { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 0 6px" };
   const sectionTitle = { fontSize: 12, fontWeight: 700, color: C.textMuted, letterSpacing: 1 };
+  const saveLocked = saving || formTable.unconfirmed;
   const modalTitle = `${editItem ? "編輯" : "新增"}${modalType === "calibrations" ? "校驗紀錄" : "維護紀錄"} — ${selectedDevice}`;
 
   return (
@@ -303,8 +358,9 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
         <div style={{ flex: 1, overflowY: "auto", padding: "0 16px 16px", borderRight: `1px solid ${C.border}` }}>
           <div style={sectionHeader}>
             <span style={sectionTitle}>校驗紀錄</span>
-            {role === "admin" && <button onClick={() => openCreate("calibrations")} style={btnSecondary}>+ 新增</button>}
+            {role === "admin" && createButton("calibrations")}
           </div>
+          {calibrations.mustRetry && <RetryFirstNotice style={{ marginBottom: 10 }} />}
           {calibrations.error && calibrations.records.length > 0 && (
             <StaleBanner error={calibrations.error} onRetry={calibrations.reload} />
           )}
@@ -347,8 +403,9 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
         <div style={{ flex: 1, overflowY: "auto", padding: "0 16px 16px" }}>
           <div style={sectionHeader}>
             <span style={sectionTitle}>維護紀錄</span>
-            {role === "admin" && <button onClick={() => openCreate("maintenances")} style={btnSecondary}>+ 新增</button>}
+            {role === "admin" && createButton("maintenances")}
           </div>
+          {maintenances.mustRetry && <RetryFirstNotice style={{ marginBottom: 10 }} />}
           {maintenances.error && maintenances.records.length > 0 && (
             <StaleBanner error={maintenances.error} onRetry={maintenances.reload} />
           )}
@@ -403,11 +460,27 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
             </div>
           }
           footer={
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", padding: "0 24px 24px" }}>
-              <button onClick={() => setShowModal(false)} style={{ padding: "5px 14px", fontSize: 12, borderRadius: 5, background: "transparent", border: `1px solid ${C.border}`, color: C.textMuted, cursor: "pointer" }}>取消</button>
-              <button onClick={handleSave} disabled={saving} style={{ padding: "5px 14px", fontSize: 12, borderRadius: 5, background: saving ? C.surfaceHover : C.accentDark, border: "none", color: C.white, cursor: saving ? "not-allowed" : "pointer", fontWeight: 600 }}>
-                {saving ? "儲存中..." : "儲存"}
-              </button>
+            <div style={{ padding: "0 24px 24px" }}>
+              {/* 表單蓋住了清單上的原因和「重試」，這裡要自己帶 */}
+              {formTable.mustRetry && (
+                <RetryFirstNotice
+                  error={formTable.error}
+                  onRetry={formTable.reload}
+                  reading={formTable.reading}
+                  style={{ marginBottom: 14 }}
+                />
+              )}
+              {maybeSaved && !formTable.mustRetry && (
+                <div role="alert" style={{ color: C.warning, fontSize: 12, marginBottom: 14 }}>
+                  {formTable.unconfirmed ? MAYBE_SAVED : CHECK_LIST}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <button onClick={() => setShowModal(false)} style={{ padding: "5px 14px", fontSize: 12, borderRadius: 5, background: "transparent", border: `1px solid ${C.border}`, color: C.textMuted, cursor: "pointer" }}>取消</button>
+                <button onClick={handleSave} disabled={saveLocked} style={{ padding: "5px 14px", fontSize: 12, borderRadius: 5, background: saveLocked ? C.surfaceHover : C.accentDark, border: "none", color: C.white, cursor: saveLocked ? "not-allowed" : "pointer", fontWeight: 600 }}>
+                  {saving ? "儲存中..." : "儲存"}
+                </button>
+              </div>
             </div>
           }
         >

@@ -3,6 +3,7 @@ import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { apiAs } from "../helpers/api.js";
 import { hold, settle } from "../helpers/hold.js";
+import { breakListReads, expectNotSaid, loseWriteResponse } from "../helpers/lost-response.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
 test.beforeAll(resetBackend);
@@ -23,17 +24,6 @@ const RETRY_FIRST_TEXT = "請先按「重試」";
 const modal = (page) => page.getByRole("dialog", { name: BLOCKED_PERIODS_MODAL });
 const rowOf = (page, reason) => modal(page).getByRole("row").filter({ hasText: reason });
 
-/** 只讓「讀清單」失敗，新增走同一個網址，照樣送到後端。 */
-const breakListReads = (page) => page.route(LIST_PATH, (route) =>
-  (route.request().method() === "GET" ? route.abort() : route.continue()));
-
-/** 寫入照樣送到後端、也真的存好了，只是回應沒有傳回畫面。 */
-const loseWriteResponse = (page, path, method) => page.route(path, async (route) => {
-  if (route.request().method() !== method) return route.fallback();
-  expect((await route.fetch()).ok()).toBe(true);
-  return route.abort();
-});
-
 /** 只扣住下一次請求，之後的照常。呼叫回傳的函式才放行，並等它處理完。 */
 async function holdNext(page, path, respond) {
   let open;
@@ -53,12 +43,6 @@ async function restoreReadsAndRetry(page) {
   await page.unroute(LIST_PATH);
   await modal(page).getByRole("button", { name: "重試" }).click();
 }
-
-/**
- * 畫面上現在沒有這句話。只看當下、不重試：提示幾秒後會自己消失，
- * 用 toHaveCount(0) 會等到它消失才過，等於什麼都沒驗。
- */
-const expectNotSaid = async (page, text) => expect(await page.getByText(text).count(), text).toBe(0);
 
 test.beforeEach(async ({ page }) => {
   await loginAsAdmin(page);
@@ -104,7 +88,7 @@ async function fillNew(page, reason) {
 
 /** 編輯那一筆並存檔成功，但存完的重新讀取失敗，畫面停在上次讀到的清單。 */
 async function editThenFailReread(page, reason, change) {
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
   await change();
   await saveEdit(page);
@@ -112,7 +96,7 @@ async function editThenFailReread(page, reason, change) {
 }
 
 test("讀不到清單時說讀取失敗，按重試就讀得回來", async ({ page }) => {
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await openModal(page);
 
   await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
@@ -129,7 +113,7 @@ test("新增成功但重新讀取失敗時，只說已新增，清單看得到�
   await openModal(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
 
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await addBlockedPeriod(page, { device: "CH-05", reason });
 
   await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
@@ -153,7 +137,7 @@ test("清單比新增的回應先讀到那一筆時，不會重複列出", async
     const response = await route.fetch();
     await releaseFirstRead();
     await expect(rowOf(page, reason)).toHaveCount(1);
-    await breakListReads(page); // 只讓新增之後的重新讀取失敗
+    await breakListReads(page, LIST_PATH); // 只讓新增之後的重新讀取失敗
     return route.fulfill({ response });
   });
 
@@ -167,7 +151,7 @@ test("清單比新增的回應先讀到那一筆時，不會重複列出", async
 // 從沒讀到過清單時只列剛新增的那一筆，會讓人以為其他時段都不存在。
 test("清單一直讀不到時新增成功，仍說讀取失敗，不會只列出剛新增的那一筆", async ({ page }) => {
   const reason = "E2E 從沒讀到清單";
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await openModal(page);
   await expect(modal(page).getByText("連不到伺服器")).toBeVisible();
 
@@ -187,7 +171,7 @@ test("刪除成功但重新讀取失敗時，只說已刪除，那一列也不�
   const reason = "E2E 刪除後讀不到";
   await openModal(page);
   await addBlockedPeriod(page, { device: "CH-05", reason });
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await confirmDelete(page, reason);
 
   await expect(page.getByText("已刪除")).toBeVisible();
@@ -325,7 +309,7 @@ test("編輯沒收到回應、清單也讀不回來時，要先按重試才能�
   await openModal(page);
   await addBlockedPeriod(page, { device: "CH-03", reason });
   await loseWriteResponse(page, ITEM_PATH, "PATCH");
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
 
   await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
   await reasonInput(page).fill(saved);
@@ -349,7 +333,7 @@ test("新增沒收到回應、清單也讀不回來時，要先按重試才能�
   const reason = "E2E 斷線時新增";
   await openModal(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await loseWriteResponse(page, LIST_PATH, "POST");
 
   await fillNew(page, reason);
@@ -368,7 +352,7 @@ test("新增沒收到回應、清單也讀不回來時，關掉視窗再打開�
   const reason = "E2E 斷線後重開視窗";
   await openModal(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await loseWriteResponse(page, LIST_PATH, "POST");
   await fillNew(page, reason);
   await submitNew(page).click();
@@ -391,7 +375,7 @@ test("刪除沒收到回應、清單也讀不回來時，要先按重試才能�
   await openModal(page);
   await addBlockedPeriod(page, { device: "CH-05", reason });
   await loseWriteResponse(page, ITEM_PATH, "DELETE");
-  await breakListReads(page);
+  await breakListReads(page, LIST_PATH);
   await confirmDelete(page, reason);
 
   await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();

@@ -5,11 +5,12 @@ import { DEVICE_IDS } from "../../constants";
 import DateTimePicker from "./DateTimePicker";
 import ScheduleModalShell from "./ScheduleModalShell";
 import ConfirmModal from "../ConfirmModal";
-import { ListState, StaleBanner } from "../ListState";
+import { ListState, RetryFirstNotice, StaleBanner } from "../ListState";
 import {
   fmtDt, toLocalInput,
   inputStyle, labelStyle, primaryBtn, cancelBtn, disabledStyle,
 } from "./scheduleUtils";
+import { MAYBE_SAVED } from "../../utils/lostResponse";
 import { C } from "../../styles/theme";
 import { btnRowDanger, btnRowAction, rowActions } from "../../styles/common";
 
@@ -108,9 +109,8 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged, periods 
       // 沒收到回應時可能已經存好，說「操作失敗」會讓人再送一次。
       // 清單也要重讀，不然再按編輯會帶出存檔前的內容。
       if (!e.response) {
-        const maybeSaved = "沒有收到伺服器回應，可能已經存好了；請等清單更新後，再決定要不要重送";
-        if (isStillOpen()) setError(maybeSaved);
-        showToast(maybeSaved, "error", 8000);
+        if (isStillOpen()) setError(MAYBE_SAVED);
+        showToast(MAYBE_SAVED, "error", 8000);
         setUnconfirmed(true);
         refresh();
         return;
@@ -165,11 +165,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged, periods 
           </div>
 
           {/* 讀取中先不顯示：那時還沒有「重試」可以按 */}
-          {unconfirmed && !loading && (
-            <div role="alert" style={{ color: C.warning, fontSize: 12, marginBottom: 10 }}>
-              剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再新增或編輯。
-            </div>
-          )}
+          {unconfirmed && !loading && <RetryFirstNotice style={{ marginBottom: 10 }} />}
 
           {loading || !list?.length ? (
             <ListState loading={loading} error={loadError} empty="目前無不可用時段" onRetry={reload} />
