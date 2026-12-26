@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import api from "./api";
 import { DEVICE_IDS } from "./constants";
 import { useToast } from "./components/useToast";
@@ -6,6 +6,7 @@ import ConfirmModal from "./components/ConfirmModal";
 import ModalFrame from "./components/ModalFrame";
 import DatePicker from "./components/fixture/DatePicker";
 import DateTimePicker from "./components/schedule/DateTimePicker";
+import { disabledStyle } from "./components/schedule/scheduleUtils";
 import { localDateStamp } from "./utils/timezone";
 import {
   dateOnlyToApi,
@@ -85,6 +86,9 @@ function DateTimeFieldRow({ label, value, onChange }) {
   );
 }
 
+/** 校驗與維護的編號各編各的，要連類型一起才認得出是哪一筆。 */
+const recordKey = (type, record) => `${type}/${record?.id ?? "new"}`;
+
 const NOTHING_READ = { records: [], error: "", loaded: false };
 
 /**
@@ -136,9 +140,19 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
   const [modalType, setModalType] = useState("calibrations");
   const [editItem, setEditItem] = useState(null);
   const [form, setForm] = useState({});
-  const [saving, setSaving] = useState(false);
+  const [savingKey, setSavingKey] = useState(null); // 正在存的是哪一筆，沒在存就是 null
+  const saving = savingKey !== null;
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { record, type }
+  const currentForm = useRef(0); // 每開一次表單就換號，晚存完的那次才認得出畫面上的已經不是自己那張
+
+  const openForm = (type, item, values) => {
+    currentForm.current += 1;
+    setModalType(type);
+    setEditItem(item);
+    setForm(values);
+    setShowModal(true);
+  };
 
   const openCreate = (type) => {
     const now = new Date();
@@ -146,24 +160,17 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     now.setMinutes(Math.floor(now.getMinutes() / 5) * 5);
     const nextYear = new Date(now);
     nextYear.setFullYear(nextYear.getFullYear() + 1);
-    setModalType(type);
-    setEditItem(null);
-    setForm(type === "calibrations"
+    openForm(type, null, type === "calibrations"
       ? { calibration_date: localDateStamp("-", now), next_calibration_date: localDateStamp("-", nextYear), interval_days: 365, result: "pass", notes: "", created_by: "admin" }
       : { maintenance_date: toLocalDateTimeInput(now), maintenance_type: "preventive", description: "", performed_by: "", next_maintenance_date: "" }
     );
-    setShowModal(true);
   };
 
   const openEdit = (item, type) => {
-    setModalType(type);
-    setEditItem(item);
-    if (type === "calibrations") {
-      setForm({ calibration_date: toDateOnlyInput(item.calibration_date), next_calibration_date: toDateOnlyInput(item.next_calibration_date), interval_days: item.interval_days, result: item.result, notes: item.notes || "", created_by: item.created_by });
-    } else {
-      setForm({ maintenance_date: toLocalDateTimeInput(item.maintenance_date), maintenance_type: item.maintenance_type, description: item.description, performed_by: item.performed_by, next_maintenance_date: toDateOnlyInput(item.next_maintenance_date) });
-    }
-    setShowModal(true);
+    openForm(type, item, type === "calibrations"
+      ? { calibration_date: toDateOnlyInput(item.calibration_date), next_calibration_date: toDateOnlyInput(item.next_calibration_date), interval_days: item.interval_days, result: item.result, notes: item.notes || "", created_by: item.created_by }
+      : { maintenance_date: toLocalDateTimeInput(item.maintenance_date), maintenance_type: item.maintenance_type, description: item.description, performed_by: item.performed_by, next_maintenance_date: toDateOnlyInput(item.next_maintenance_date) }
+    );
   };
 
   const handleSave = async () => {
@@ -194,7 +201,8 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     }
 
     const table = modalType === "calibrations" ? calibrations : maintenances;
-    setSaving(true);
+    const submitted = currentForm.current;
+    setSavingKey(recordKey(modalType, editItem));
     try {
       const payload = { ...form };
       if (modalType === "calibrations") {
@@ -214,13 +222,13 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
         await api.post(`/api/devices/${selectedDevice}/${modalType}`, payload);
         showToast("新增成功", "success");
       }
-      setShowModal(false);
+      if (submitted === currentForm.current) setShowModal(false);
       table.reload();
       onCalibrationChange?.();
     } catch (e) {
       showToast(e.response?.data?.detail || "操作失敗", "error");
     } finally {
-      setSaving(false);
+      setSavingKey(null);
     }
   };
 
@@ -246,7 +254,9 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     try {
       await api.delete(`/api/devices/${selectedDevice}/${type}/${record.id}`);
       showToast("已刪除", "success");
-      setDeleteTarget(null);
+      // 只收掉這一筆的確認視窗：途中可能已經取消，到別台開了另一筆的
+      setDeleteTarget((current) =>
+        current?.type === type && current.record.id === record.id ? null : current);
       (type === "calibrations" ? calibrations : maintenances).reload();
       onCalibrationChange?.();
     } catch (e) {
@@ -254,6 +264,21 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     } finally {
       setDeleting(false);
     }
+  };
+
+  // 還沒存完時那一列仍是舊內容，這時重開同一筆，存完再儲存就會寫回去。
+  // 用 aria-disabled 不用 disabled：按 Esc 關掉視窗時焦點要還給這顆，真的停用就收不到，會掉回頁面最上面
+  const editButton = (record, type) => {
+    const locked = savingKey === recordKey(type, record);
+    return (
+      <button
+        onClick={() => { if (!locked) openEdit(record, type); }}
+        aria-disabled={locked}
+        style={{ ...btnRowAction, background: C.surfaceHover, ...(locked && disabledStyle) }}
+      >
+        編輯
+      </button>
+    );
   };
 
   const thS = { padding: "6px 10px", textAlign: "left", color: C.textMuted, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.border}` };
@@ -307,7 +332,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
                   {role === "admin" && (
                     <td style={tdS}>
                       <div style={rowActions}>
-                        <button onClick={() => openEdit(c, "calibrations")} style={{ ...btnRowAction, background: C.surfaceHover }}>編輯</button>
+                        {editButton(c, "calibrations")}
                         <button onClick={() => setDeleteTarget({ record: c, type: "calibrations" })} style={{ ...btnRowDanger, marginLeft: 8 }}>刪除</button>
                       </div>
                     </td>
@@ -352,7 +377,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
                   {role === "admin" && (
                     <td style={tdS}>
                       <div style={rowActions}>
-                        <button onClick={() => openEdit(m, "maintenances")} style={{ ...btnRowAction, background: C.surfaceHover }}>編輯</button>
+                        {editButton(m, "maintenances")}
                         <button onClick={() => setDeleteTarget({ record: m, type: "maintenances" })} style={{ ...btnRowDanger, marginLeft: 8 }}>刪除</button>
                       </div>
                     </td>
