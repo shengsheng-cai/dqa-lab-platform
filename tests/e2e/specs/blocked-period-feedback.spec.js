@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin } from "../helpers/login.js";
 import { apiAs } from "../helpers/api.js";
-import { hold } from "../helpers/hold.js";
+import { hold, settle } from "../helpers/hold.js";
 import { addBlockedPeriod, BLOCKED_PERIODS_MODAL, reasonInput } from "../helpers/blocked-periods.js";
 
 test.beforeAll(resetBackend);
@@ -33,6 +33,20 @@ const loseWriteResponse = (page, path, method) => page.route(path, async (route)
   expect((await route.fetch()).ok()).toBe(true);
   return route.abort();
 });
+
+/** 只扣住下一次請求，之後的照常。呼叫回傳的函式才放行，並等它處理完。 */
+async function holdNext(page, path, respond) {
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  let markDone;
+  const done = new Promise((resolve) => { markDone = resolve; });
+  await page.route(path, async (route) => {
+    await gate;
+    await respond(route);
+    markDone();
+  }, { times: 1 });
+  return () => { open(); return done; };
+}
 
 /** 讓讀清單恢復正常，再按重試。 */
 async function restoreReadsAndRetry(page) {
@@ -427,6 +441,76 @@ test("編輯還沒存完時不能再編輯，存完再編輯帶出的是新內�
   await expect(reasonInput(page)).toHaveValue(saved);
 });
 
+/** 改原因、按儲存，還沒存完就關掉視窗再打開。 */
+async function saveThenReopen(page, reason, saved) {
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await reasonInput(page).fill(saved);
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+  await page.keyboard.press("Escape");
+  await expect(modal(page)).toBeHidden();
+  await openModal(page);
+}
+
+test("編輯還沒存完就關掉視窗，再打開也不能編輯，存完再編輯帶出的是新內容", async ({ page }) => {
+  const reason = "E2E 關窗前的舊原因";
+  const saved = "E2E 關窗後才存好的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-04", reason });
+  const id = await idOf(await apiAs(page), reason);
+  const releaseSave = await hold(page, "PATCH", `${LIST_API}/${id}`);
+
+  await saveThenReopen(page, reason, saved);
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+
+  await releaseSave();
+  await rowOf(page, saved).getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue(saved);
+});
+
+// 重開時的那次讀取可能在存好之前就讀完、存好之後才傳回來，內容是舊的，不能蓋掉新的。
+test("重開視窗時讀到的舊清單晚回來，不會蓋掉剛存好的內容", async ({ page }) => {
+  const reason = "E2E 晚回來的舊原因";
+  const saved = "E2E 不該被蓋掉的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-04", reason });
+  const api = await apiAs(page);
+  const id = await idOf(api, reason);
+  const oldList = await api("GET", LIST_API);
+  const releaseSave = await hold(page, "PATCH", `${LIST_API}/${id}`);
+  // 扣住的是重開視窗的那次讀取，存完之後的重新讀取照常
+  const releaseOldRead = await holdNext(page, LIST_PATH, (route) => route.fulfill({ json: oldList }));
+
+  await saveThenReopen(page, reason, saved);
+  await releaseSave();
+  await expect(rowOf(page, saved)).toHaveCount(1);
+
+  await releaseOldRead();
+  await settle(page);
+  await expect(rowOf(page, saved)).toHaveCount(1);
+  await expect(rowOf(page, reason)).toHaveCount(0);
+});
+
+test("關掉視窗後才發現沒收到回應，再打開的視窗也會換成最新內容", async ({ page }) => {
+  const reason = "E2E 關窗後斷線的舊原因";
+  const saved = "E2E 關窗後斷線時存好的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-04", reason });
+  const id = await idOf(await apiAs(page), reason);
+  const loseResponse = await holdNext(page, ITEM_PATH, async (route) => {
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+
+  await saveThenReopen(page, reason, saved);
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+  await loseResponse();
+
+  await expect(page.getByText(MAYBE_SAVED_TEXT)).toBeVisible();
+  await rowOf(page, saved).getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue(saved);
+  expect((await (await apiAs(page))("GET", LIST_API)).find((p) => p.id === id).reason).toBe(saved);
+});
+
 test("前一筆晚被拒絕時，錯誤不會寫在後來新開的表單上", async ({ page }) => {
   const detail = "E2E 前一筆被拒絕";
   const second = "E2E 不該看到錯誤的表單";
@@ -484,25 +568,14 @@ for (const { name, respond } of [
 ]) {
   test(`第一次讀取晚回來的${name}，不會蓋掉新增後的清單`, async ({ page }) => {
     const reason = `E2E 晚到的${name}`;
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    let markLateDone;
-    const lateDone = new Promise((resolve) => { markLateDone = resolve; });
-    // times: 1 只扣住第一次讀取，之後的新增與重新讀取都照常
-    await page.route(LIST_PATH, async (route) => {
-      await gate;
-      await respond(route);
-      markLateDone();
-    }, { times: 1 });
+    const releaseFirstRead = await holdNext(page, LIST_PATH, respond);
 
     await openModal(page);
     await addBlockedPeriod(page, { device: "CH-05", reason });
     await expect(rowOf(page, reason)).toBeVisible();
 
-    release();
-    await lateDone;
-    // 等畫面有機會被蓋掉再檢查，馬上看的話改壞了也會綠
-    await page.waitForTimeout(300);
+    await releaseFirstRead();
+    await settle(page);
 
     await expect(rowOf(page, reason)).toBeVisible();
     await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
