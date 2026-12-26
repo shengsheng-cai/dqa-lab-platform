@@ -18,6 +18,7 @@ const ITEM_PATH = "**/api/device-blocked-periods/*";
 const EMPTY_TEXT = "目前無不可用時段";
 const STALE_TEXT = "以下為上次讀到的資料";
 const MAYBE_SAVED_TEXT = "可能已經存好";
+const RETRY_FIRST_TEXT = "請先按「重試」";
 
 const modal = (page) => page.getByRole("dialog", { name: BLOCKED_PERIODS_MODAL });
 const rowOf = (page, reason) => modal(page).getByRole("row").filter({ hasText: reason });
@@ -60,6 +61,31 @@ const openModal = (page) => page.getByRole("button", { name: "+ 不可用時段"
 async function saveEdit(page) {
   await modal(page).getByRole("button", { name: "儲存變更" }).click();
   await expect(modal(page).getByText("編輯時段", { exact: true })).toBeHidden();
+}
+
+async function confirmDelete(page, reason) {
+  await rowOf(page, reason).getByRole("button", { name: "刪除" }).click();
+  await page.getByRole("dialog", { name: "刪除不可用時段" })
+    .getByRole("button", { name: "刪除", exact: true }).click();
+}
+
+async function idOf(api, reason) {
+  return (await api("GET", LIST_API)).find((p) => p.reason === reason).id;
+}
+
+/** 不經過畫面直接刪掉，模擬別人先刪了。 */
+async function deleteElsewhere(page, reason) {
+  const api = await apiAs(page);
+  await api("DELETE", `${LIST_API}/${await idOf(api, reason)}`);
+}
+
+const newButton = (page) => modal(page).getByRole("button", { name: "+ 新增" });
+const submitNew = (page) => modal(page).getByRole("button", { name: "新增", exact: true });
+
+/** 開一張新增表單，只填原因，還不送出。 */
+async function fillNew(page, reason) {
+  await newButton(page).click();
+  await reasonInput(page).fill(reason);
 }
 
 /** 編輯那一筆並存檔成功，但存完的重新讀取失敗，畫面停在上次讀到的清單。 */
@@ -143,23 +169,46 @@ test("清單一直讀不到時新增成功，仍說讀取失敗，不會只列�
   await expect(rowOf(page, reason)).toHaveCount(1);
 });
 
-test("刪除成功但重新讀取失敗時，只說已刪除，不再說刪除失敗", async ({ page }) => {
+test("刪除成功但重新讀取失敗時，只說已刪除，那一列也不見了", async ({ page }) => {
   const reason = "E2E 刪除後讀不到";
   await openModal(page);
   await addBlockedPeriod(page, { device: "CH-05", reason });
-  await rowOf(page, reason).getByRole("button", { name: "刪除" }).click();
-
   await breakListReads(page);
-  await page.getByRole("dialog", { name: "刪除不可用時段" })
-    .getByRole("button", { name: "刪除", exact: true }).click();
+  await confirmDelete(page, reason);
 
   await expect(page.getByText("已刪除")).toBeVisible();
   await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
   await expectNotSaid(page, "刪除失敗");
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(0);
 
   await restoreReadsAndRetry(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
   await expect(rowOf(page, reason)).toHaveCount(0);
+});
+
+test("刪掉了但回應斷掉時，說可能已經刪除，那一列不見了", async ({ page }) => {
+  const reason = "E2E 刪除後回應斷掉";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+  await loseWriteResponse(page, ITEM_PATH, "DELETE");
+  await confirmDelete(page, reason);
+
+  await expect(page.getByText("可能已經刪除")).toBeVisible();
+  await expectNotSaid(page, "刪除失敗");
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await expect(rowOf(page, reason)).toHaveCount(0);
+});
+
+test("後端明確拒絕刪除時，照樣說出原因，不說可能已經刪除", async ({ page }) => {
+  const reason = "E2E 早就被別人刪掉";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+  await deleteElsewhere(page, reason);
+  await confirmDelete(page, reason);
+
+  await expect(page.getByText("找不到")).toBeVisible();
+  await expectNotSaid(page, "可能已經刪除");
 });
 
 test("把原因刪光再儲存，原因真的清掉", async ({ page }) => {
@@ -246,13 +295,171 @@ test("新增存好了但回應斷掉時，說可能已經存好，清單看得�
   await openModal(page);
   await loseWriteResponse(page, LIST_PATH, "POST");
 
-  await modal(page).getByRole("button", { name: "+ 新增" }).click();
-  await reasonInput(page).fill(reason);
-  await modal(page).getByRole("button", { name: "新增", exact: true }).click();
+  await fillNew(page, reason);
+  await submitNew(page).click();
 
   await expect(modal(page).getByText(MAYBE_SAVED_TEXT)).toBeVisible();
   await expectNotSaid(page, "操作失敗");
   await expect(rowOf(page, reason)).toHaveCount(1);
+});
+
+// 回應斷掉、清單也讀不回來時，畫面上那份還是舊的：這時再編輯會把舊內容寫回去，
+// 再新增會變成兩筆，所以要先擋住，讀到最新清單才恢復。
+test("編輯沒收到回應、清單也讀不回來時，要先按重試才能再編輯", async ({ page }) => {
+  const reason = "E2E 斷線前的舊原因";
+  const saved = "E2E 斷線時存好的原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-03", reason });
+  await loseWriteResponse(page, ITEM_PATH, "PATCH");
+  await breakListReads(page);
+
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await reasonInput(page).fill(saved);
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+  await expect(modal(page).getByRole("button", { name: "儲存變更" })).toBeDisabled();
+  await modal(page).getByRole("button", { name: "取消" }).click();
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+  await expect(newButton(page)).toBeDisabled();
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+
+  await restoreReadsAndRetry(page);
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeHidden();
+  await expect(newButton(page)).toBeEnabled();
+  await rowOf(page, saved).getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue(saved);
+});
+
+test("新增沒收到回應、清單也讀不回來時，要先按重試才能再送，只有一筆", async ({ page }) => {
+  const reason = "E2E 斷線時新增";
+  await openModal(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await breakListReads(page);
+  await loseWriteResponse(page, LIST_PATH, "POST");
+
+  await fillNew(page, reason);
+  await submitNew(page).click();
+
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+  await expect(submitNew(page)).toBeDisabled();
+  await expect(newButton(page)).toBeDisabled();
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, reason)).toHaveCount(1);
+  await expect(submitNew(page)).toBeEnabled();
+});
+
+test("新增沒收到回應、清單也讀不回來時，關掉視窗再打開仍要先按重試", async ({ page }) => {
+  const reason = "E2E 斷線後重開視窗";
+  await openModal(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  await breakListReads(page);
+  await loseWriteResponse(page, LIST_PATH, "POST");
+  await fillNew(page, reason);
+  await submitNew(page).click();
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(modal(page)).toBeHidden();
+  await openModal(page);
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+  await expect(newButton(page)).toBeDisabled();
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, reason)).toHaveCount(1);
+  await expect(newButton(page)).toBeEnabled();
+});
+
+// 真的刪掉的話，那個編號會發給下一筆；再編輯畫面上這一列，改到的就是別人的時段。
+test("刪除沒收到回應、清單也讀不回來時，要先按重試才能再編輯", async ({ page }) => {
+  const reason = "E2E 斷線時刪除";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-05", reason });
+  await loseWriteResponse(page, ITEM_PATH, "DELETE");
+  await breakListReads(page);
+  await confirmDelete(page, reason);
+
+  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+
+  await restoreReadsAndRetry(page);
+  await expect(rowOf(page, SEEDED_REASON).getByRole("button", { name: "編輯" })).toBeEnabled();
+  await expect(rowOf(page, reason)).toHaveCount(0);
+});
+
+test("前一筆晚存完，不會關掉後來新開的表單", async ({ page }) => {
+  const first = "E2E 晚存完的前一筆";
+  const second = "E2E 填到一半的下一筆";
+  await openModal(page);
+  const releaseSave = await hold(page, "POST", LIST_API);
+  await fillNew(page, first);
+  await submitNew(page).click();
+  await modal(page).getByRole("button", { name: "取消" }).click();
+  await fillNew(page, second);
+
+  await releaseSave();
+  await expect(page.getByText("已新增")).toBeVisible();
+  await expect(rowOf(page, first)).toHaveCount(1);
+  await expect(reasonInput(page)).toHaveValue(second);
+
+  await submitNew(page).click();
+  await expect(rowOf(page, second)).toHaveCount(1);
+});
+
+// 還沒存完時清單仍是舊的，這時再打開同一筆會帶出舊內容，存完之後一儲存就寫回去。
+test("編輯還沒存完時不能再編輯，存完再編輯帶出的是新內容", async ({ page }) => {
+  const reason = "E2E 還沒存完的舊原因";
+  const saved = "E2E 晚存完的新原因";
+  await openModal(page);
+  await addBlockedPeriod(page, { device: "CH-04", reason });
+  const id = await idOf(await apiAs(page), reason);
+  const releaseSave = await hold(page, "PATCH", `${LIST_API}/${id}`);
+
+  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  await reasonInput(page).fill(saved);
+  await modal(page).getByRole("button", { name: "儲存變更" }).click();
+  await modal(page).getByRole("button", { name: "取消" }).click();
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+
+  await releaseSave();
+  await rowOf(page, saved).getByRole("button", { name: "編輯" }).click();
+  await expect(reasonInput(page)).toHaveValue(saved);
+});
+
+test("前一筆晚被拒絕時，錯誤不會寫在後來新開的表單上", async ({ page }) => {
+  const detail = "E2E 前一筆被拒絕";
+  const second = "E2E 不該看到錯誤的表單";
+  await openModal(page);
+  const releaseSave = await hold(page, "POST", LIST_API,
+    (route) => (route.request().method() === "POST"
+      ? route.fulfill({ status: 400, json: { detail } }) : route.continue()));
+  await fillNew(page, "E2E 會被拒絕");
+  await submitNew(page).click();
+  await modal(page).getByRole("button", { name: "取消" }).click();
+  await fillNew(page, second);
+
+  await releaseSave();
+  await expect(page.getByText(detail)).toBeVisible();
+  await expect(modal(page).getByText(detail)).toHaveCount(0);
+  await expect(reasonInput(page)).toHaveValue(second);
+});
+
+test("存好之後清單還在重新讀取，就可以再新增下一筆", async ({ page }) => {
+  const first = "E2E 清單讀很慢";
+  const second = "E2E 不用等清單";
+  await openModal(page);
+  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
+  const releaseRead = await hold(page, "GET", LIST_API);
+  await addBlockedPeriod(page, { device: "CH-05", reason: first });
+
+  await fillNew(page, second);
+  await submitNew(page).click();
+  await expect(modal(page).getByText("新增時段", { exact: true })).toBeHidden();
+
+  await releaseRead();
+  await expect(rowOf(page, first)).toHaveCount(1);
+  await expect(rowOf(page, second)).toHaveCount(1);
 });
 
 test("後端明確拒絕編輯時，照樣說出原因，不說可能已經存好", async ({ page }) => {
@@ -262,9 +469,7 @@ test("後端明確拒絕編輯時，照樣說出原因，不說可能已經存�
   await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
 
   // 編輯到一半，別人把那一筆刪掉，後端會回「找不到」
-  const api = await apiAs(page);
-  const { id } = (await api("GET", "/api/device-blocked-periods")).find((p) => p.reason === reason);
-  await api("DELETE", `/api/device-blocked-periods/${id}`);
+  await deleteElsewhere(page, reason);
   await modal(page).getByRole("button", { name: "儲存變更" }).click();
 
   await expect(modal(page).getByText("找不到")).toBeVisible();

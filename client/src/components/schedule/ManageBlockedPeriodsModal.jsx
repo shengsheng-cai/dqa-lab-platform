@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import api from "../../api";
 import { useToast } from "../useToast";
 import { DEVICE_IDS } from "../../constants";
@@ -8,7 +8,7 @@ import ConfirmModal from "../ConfirmModal";
 import { ListState, StaleBanner } from "../ListState";
 import {
   fmtDt, toLocalInput,
-  inputStyle, labelStyle, primaryBtn, cancelBtn,
+  inputStyle, labelStyle, primaryBtn, cancelBtn, disabledStyle,
 } from "./scheduleUtils";
 import { C } from "../../styles/theme";
 import { btnRowDanger, btnRowAction, rowActions } from "../../styles/common";
@@ -16,7 +16,8 @@ import { describeLoadError } from "../../utils/loadError";
 
 const EMPTY_FORM = { device_id: DEVICE_IDS[0], start_time: "", end_time: "", reason: "" };
 
-export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
+// unconfirmed：寫入沒收到回應，清單又還沒讀到最新。這時畫面上的內容可能是舊的，先不能再新增或編輯
+export default function ManageBlockedPeriodsModal({ onClose, onChanged, unconfirmed, setUnconfirmed }) {
   const { showToast } = useToast();
   const [list, setList] = useState(null); // null＝還沒讀成功過，跟「讀到了、一筆都沒有」分開
   const [loading, setLoading] = useState(true);
@@ -29,11 +30,12 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
   const [deletingId, setDeletingId] = useState(null);
   const [confirmTarget, setConfirmTarget] = useState(null);
   const latestFetch = useRef(0);
+  const currentForm = useRef(0); // 每開一次表單就換號，晚存完的那次才認得出表單已經不是自己的
 
   // 讀取失敗在這裡就處理完，不往外拋：存檔與刪除成功後都會重抓一次，
   // 拋出去的話會被當成那次存檔或刪除失敗，讓人再送一次。
   // 只認最後一次讀取：前一次比較慢、晚回來的話，不管成功或失敗都已經過期。
-  async function fetchList() {
+  const fetchList = useCallback(async () => {
     const current = ++latestFetch.current;
     const isStale = () => current !== latestFetch.current;
     setLoading(true);
@@ -42,40 +44,49 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
       if (isStale()) return;
       setList(res.data);
       setLoadError("");
+      setUnconfirmed(false);
     } catch (e) {
       if (!isStale()) setLoadError(describeLoadError(e));
     } finally {
       if (!isStale()) setLoading(false);
     }
+  }, [setUnconfirmed]);
+
+  useEffect(() => { fetchList(); }, [fetchList]);
+
+  // 不等它讀完：等的話，已經存好了按鈕還會卡在「儲存中」
+  function refresh() {
+    fetchList();
+    onChanged();
   }
 
-  useEffect(() => { fetchList(); }, []);
+  function openForm(id, values) {
+    currentForm.current += 1;
+    setEditingId(id);
+    setForm(values);
+    setError("");
+    setShowForm(true);
+  }
 
   function openNew() {
-    setEditingId(null);
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    setForm({
+    openForm(null, {
       device_id: DEVICE_IDS[0],
       start_time: fmt(now),
       end_time: fmt(new Date(now.getTime() + 8 * 3600000)),
       reason: "",
     });
-    setError("");
-    setShowForm(true);
   }
 
   function openEdit(item) {
-    setEditingId(item.id);
-    setForm({
+    openForm(item.id, {
       device_id: item.device_id,
       start_time: toLocalInput(item.start_time),
       end_time: toLocalInput(item.end_time),
       reason: item.reason || "",
     });
-    setError("");
-    setShowForm(true);
   }
 
   function cancelForm() {
@@ -87,6 +98,8 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
   async function submit() {
     if (!form.start_time || !form.end_time) return setError("請填入開始與結束時間");
     if (new Date(form.end_time) <= new Date(form.start_time)) return setError("結束時間必須晚於開始時間");
+    const submitted = currentForm.current;
+    const isStillOpen = () => submitted === currentForm.current;
     setSaving(true);
     setError("");
     try {
@@ -110,22 +123,21 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
         setList((prev) => prev && [...prev.filter((item) => item.id !== saved.id), saved]);
         showToast("已新增", "success");
       }
-      setShowForm(false);
-      setEditingId(null);
-      await Promise.all([fetchList(), onChanged()]);
+      if (isStillOpen()) cancelForm();
+      refresh();
     } catch (e) {
       // 沒收到回應時可能已經存好，說「操作失敗」會讓人再送一次。
-      // 清單也要重讀，不然再按編輯會帶出存檔前的內容；不等它讀完，表單才不會卡在「儲存中」。
+      // 清單也要重讀，不然再按編輯會帶出存檔前的內容。
       if (!e.response) {
         const maybeSaved = "沒有收到伺服器回應，可能已經存好了；請等清單更新後，再決定要不要重送";
-        setError(maybeSaved);
+        if (isStillOpen()) setError(maybeSaved);
         showToast(maybeSaved, "error", 8000);
-        fetchList();
-        onChanged();
+        setUnconfirmed(true);
+        refresh();
         return;
       }
       const msg = e.response.data?.detail || "操作失敗";
-      setError(msg);
+      if (isStillOpen()) setError(msg);
       showToast(msg, "error", 4000, e.response.data?.hint);
     } finally {
       setSaving(false);
@@ -137,14 +149,28 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
     setDeletingId(id);
     try {
       await api.delete(`/api/device-blocked-periods/${id}`);
+      // 先拿掉那一列，不等下面的重新讀取：重讀失敗時它還留在畫面上，會讓人再刪一次。
+      setList((prev) => prev.filter((item) => item.id !== id));
       showToast("已刪除", "success");
-      await Promise.all([fetchList(), onChanged()]);
+      refresh();
     } catch (e) {
-      showToast(e.response?.data?.detail || "刪除失敗", "error", 4000, e.response?.data?.hint);
+      // 沒收到回應時可能已經刪掉，不能說「刪除失敗」，重讀清單才知道還在不在。
+      // 編輯也要先擋住：真的刪掉的話，那個編號會發給下一筆，再編輯會改到別人的時段。
+      if (!e.response) {
+        showToast("沒有收到伺服器回應，可能已經刪除了；請等清單更新後，再決定要不要重刪", "error", 8000);
+        setUnconfirmed(true);
+        refresh();
+        return;
+      }
+      showToast(e.response.data?.detail || "刪除失敗", "error", 4000, e.response.data?.hint);
     } finally {
       setDeletingId(null);
     }
   }
+
+  // 還沒存完時清單也是舊的，打開同一筆會帶出舊內容，存完再儲存就寫回去
+  const locked = saving || unconfirmed;
+  const unconfirmedStyle = unconfirmed ? disabledStyle : null;
 
   return (
     <>
@@ -156,8 +182,15 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
       bodyStyle={{ padding: "12px 20px" }}
     >
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
-            <button onClick={openNew} style={primaryBtn}>+ 新增</button>
+            <button onClick={openNew} disabled={unconfirmed} style={{ ...primaryBtn, ...unconfirmedStyle }}>+ 新增</button>
           </div>
+
+          {/* 讀取中先不顯示：那時還沒有「重試」可以按 */}
+          {unconfirmed && !loading && (
+            <div role="alert" style={{ color: C.warning, fontSize: 12, marginBottom: 10 }}>
+              剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再新增或編輯。
+            </div>
+          )}
 
           {loading || !list?.length ? (
             <ListState loading={loading} error={loadError} empty="目前無不可用時段" onRetry={fetchList} />
@@ -182,8 +215,8 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
                     <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{fmtDt(item.end_time)}</td>
                     <td style={{ padding: "6px 8px", color: C.textMuted }}>{item.reason || "—"}</td>
                     <td style={{ padding: "6px 8px", ...rowActions }}>
-                      <button onClick={() => openEdit(item)}
-                        style={btnRowAction}>編輯</button>
+                      <button onClick={() => openEdit(item)} disabled={locked}
+                        style={{ ...btnRowAction, ...(locked && disabledStyle) }}>編輯</button>
                       <button onClick={() => setConfirmTarget(item)}
                         disabled={deletingId === item.id}
                         style={{ ...btnRowDanger, marginLeft: 8 }}>
@@ -237,7 +270,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged }) {
               {error && <div style={{ color: C.error, fontSize: 12 }}>{error}</div>}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button onClick={cancelForm} style={cancelBtn}>取消</button>
-                <button onClick={submit} disabled={saving} style={primaryBtn}>
+                <button onClick={submit} disabled={locked} style={{ ...primaryBtn, ...unconfirmedStyle }}>
                   {saving ? "儲存中..." : editingId !== null ? "儲存變更" : "新增"}
                 </button>
               </div>

@@ -27,6 +27,8 @@ export default function SchedulePage({ active, role, initConditions, onInitConds
   const [showNewModal, setShowNewModal] = useState(false);
   const [pendingInitConds, setPendingInitConds] = useState(null);
   const [showBlockModal, setShowBlockModal] = useState(false);
+  // 不可用時段的寫入沒收到回應，清單又還沒讀到最新。放在這裡，關掉視窗再打開才不會忘記
+  const [blockListUnconfirmed, setBlockListUnconfirmed] = useState(false);
   const [selectedSchedule, setSelectedSchedule] = useState(null);
   const lastInitCondsRef = useRef(null);
 
@@ -296,6 +298,8 @@ export default function SchedulePage({ active, role, initConditions, onInitConds
       {showBlockModal && (
         <ManageBlockedPeriodsModal
           onClose={() => setShowBlockModal(false)}
+          unconfirmed={blockListUnconfirmed}
+          setUnconfirmed={setBlockListUnconfirmed}
           onChanged={async () => {
             try {
               const res = await api.get("/api/schedules/gantt");
