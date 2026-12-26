@@ -123,7 +123,7 @@ export function RetryFirstNotice({ error, onRetry, reading, style }) {
   return (
     <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, color: C.warning, fontSize: 12, ...style }}>
       <span>
-        剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再新增或編輯。
+        剛才的操作可能已經完成了。請先按「重試」讀到最新清單，再繼續操作。
         {error && `讀取失敗：${error}`}
       </span>
       {onRetry && <RetryButton onClick={onRetry} reading={reading} style={{ flexShrink: 0 }} />}

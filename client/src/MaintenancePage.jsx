@@ -22,7 +22,7 @@ import { isPositiveInteger } from "./utils/validation";
 import { C } from "./styles/theme";
 import { btnRowDanger, btnRowAction, btnSecondary, rowActions } from "./styles/common";
 import { describeLoadError } from "./utils/loadError";
-import { MAYBE_SAVED } from "./utils/lostResponse";
+import { MAYBE_DELETED, MAYBE_SAVED } from "./utils/lostResponse";
 import { ListStateRow, RetryFirstNotice, StaleBanner } from "./components/ListState";
 
 const pickerStyle = {
@@ -123,7 +123,7 @@ const CHECK_LIST = "剛才那次可能已經存好了。清單已經更新，請
 function useDeviceRecords(deviceId, kind, active) {
   const [result, setResult] = useState({ deviceId, ...NOTHING_READ });
   const [reloadKey, setReloadKey] = useState(0);
-  // 寫入沒收到回應、之後又還沒讀到最新清單的設備。這時手上的內容可能是舊的，先不能再新增或編輯。
+  // 寫入沒收到回應、之後又還沒讀到最新清單的設備。這時手上的內容可能是舊的，先不能再新增、編輯或刪除。
   // 記設備而不是只記有沒有：換到別台再換回來，還是要先讀到才算數。
   const [unconfirmedDevices, setUnconfirmedDevices] = useState([]);
 
@@ -296,6 +296,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       };
 
   const deleteInfo = deleteTarget ? describeDeleteTarget(deleteTarget) : null;
+  const deleteTable = deleteTarget ? tables[deleteTarget.type] : null;
 
   const performDelete = async () => {
     if (!deleteTarget) return;
@@ -304,16 +305,23 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     try {
       await api.delete(`/api/devices/${selectedDevice}/${type}/${record.id}`);
       showToast("已刪除", "success");
-      // 只收掉這一筆的確認視窗：途中可能已經取消，到別台開了另一筆的
-      setDeleteTarget((current) =>
-        current?.type === type && current.record.id === record.id ? null : current);
-      tables[type].reload();
-      onCalibrationChange?.();
     } catch (e) {
-      showToast(e.response?.data?.detail || "刪除失敗", "error");
+      if (e.response) {
+        showToast(e.response.data?.detail || "刪除失敗", "error");
+        return;
+      }
+      // 可能已經刪掉，那個編號會發給下一筆新增的紀錄。讀到最新清單之前要先鎖住，
+      // 不然在舊的那一列再按一次，動到的是別人剛新增的那筆。
+      showToast(MAYBE_DELETED, "error", 8000);
+      tables[type].markUnconfirmed(selectedDevice);
     } finally {
       setDeleting(false);
     }
+    // 只收掉這一筆的確認視窗：途中可能已經取消，到別台開了另一筆的
+    setDeleteTarget((current) =>
+      current?.type === type && current.record.id === record.id ? null : current);
+    tables[type].reload();
+    onCalibrationChange?.();
   };
 
   // 還沒存完時那一列仍是舊內容，這時重開同一筆，存完再儲存就會寫回去。
@@ -328,11 +336,26 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
     </LockableButton>
   );
 
+  const deleteButton = (record, type) => (
+    <LockableButton
+      locked={tables[type].unconfirmed}
+      onClick={() => setDeleteTarget({ record, type })}
+      style={{ ...btnRowDanger, marginLeft: 8 }}
+    >
+      刪除
+    </LockableButton>
+  );
+
   // 沒收到回應又還沒讀到最新清單時不能新增，不然會變成兩筆
   const createButton = (type) => (
     <LockableButton locked={tables[type].unconfirmed} onClick={() => openCreate(type)} style={btnSecondary}>
       + 新增
     </LockableButton>
+  );
+
+  // 視窗蓋住了清單上的原因和「重試」，視窗裡要自己帶
+  const retryInDialog = (table, style) => table.mustRetry && (
+    <RetryFirstNotice error={table.error} onRetry={table.reload} reading={table.reading} style={style} />
   );
 
   const thS = { padding: "6px 10px", textAlign: "left", color: C.textMuted, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.border}` };
@@ -389,7 +412,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
                     <td style={tdS}>
                       <div style={rowActions}>
                         {editButton(c, "calibrations")}
-                        <button onClick={() => setDeleteTarget({ record: c, type: "calibrations" })} style={{ ...btnRowDanger, marginLeft: 8 }}>刪除</button>
+                        {deleteButton(c, "calibrations")}
                       </div>
                     </td>
                   )}
@@ -435,7 +458,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
                     <td style={tdS}>
                       <div style={rowActions}>
                         {editButton(m, "maintenances")}
-                        <button onClick={() => setDeleteTarget({ record: m, type: "maintenances" })} style={{ ...btnRowDanger, marginLeft: 8 }}>刪除</button>
+                        {deleteButton(m, "maintenances")}
                       </div>
                     </td>
                   )}
@@ -461,15 +484,7 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
           }
           footer={
             <div style={{ padding: "0 24px 24px" }}>
-              {/* 表單蓋住了清單上的原因和「重試」，這裡要自己帶 */}
-              {formTable.mustRetry && (
-                <RetryFirstNotice
-                  error={formTable.error}
-                  onRetry={formTable.reload}
-                  reading={formTable.reading}
-                  style={{ marginBottom: 14 }}
-                />
-              )}
+              {retryInDialog(formTable, { marginBottom: 14 })}
               {maybeSaved && !formTable.mustRetry && (
                 <div role="alert" style={{ color: C.warning, fontSize: 12, marginBottom: 14 }}>
                   {formTable.unconfirmed ? MAYBE_SAVED : CHECK_LIST}
@@ -529,13 +544,21 @@ export default function MaintenancePage({ active, role, onCalibrationChange }) {
       {deleteTarget && (
         <ConfirmModal
           title={deleteInfo.title}
-          message={["刪除後這筆紀錄不會保留，此操作無法復原。", "", ...deleteInfo.lines].join("\n")}
           type="danger"
           confirmText={deleting ? "刪除中..." : "刪除"}
-          confirmDisabled={deleting}
+          confirmDisabled={deleting || deleteTable.unconfirmed}
           onConfirm={performDelete}
           onCancel={() => setDeleteTarget(null)}
-        />
+        >
+          {["刪除後這筆紀錄不會保留，此操作無法復原。", "", ...deleteInfo.lines].join("\n")}
+          {/* 視窗開著時，同一張表的另一次寫入也可能沒收到回應。按鈕灰掉要說出在等什麼 */}
+          {retryInDialog(deleteTable, { marginTop: 14 })}
+          {deleteTable.unconfirmed && !deleteTable.mustRetry && (
+            <div role="alert" style={{ color: C.warning, fontSize: 12, marginTop: 14 }}>
+              剛才的操作可能已經完成了，正在重新讀取清單，讀完才能刪除
+            </div>
+          )}
+        </ConfirmModal>
       )}
     </div>
   );

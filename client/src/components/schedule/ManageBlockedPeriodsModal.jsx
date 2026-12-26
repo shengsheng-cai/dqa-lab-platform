@@ -10,7 +10,7 @@ import {
   fmtDt, toLocalInput,
   inputStyle, labelStyle, primaryBtn, cancelBtn, disabledStyle,
 } from "./scheduleUtils";
-import { MAYBE_SAVED } from "../../utils/lostResponse";
+import { MAYBE_DELETED, MAYBE_SAVED } from "../../utils/lostResponse";
 import { C } from "../../styles/theme";
 import { btnRowDanger, btnRowAction, rowActions } from "../../styles/common";
 
@@ -136,7 +136,7 @@ export default function ManageBlockedPeriodsModal({ onClose, onChanged, periods 
       // 沒收到回應時可能已經刪掉，不能說「刪除失敗」，重讀清單才知道還在不在。
       // 編輯也要先擋住：真的刪掉的話，那個編號會發給下一筆，再編輯會改到別人的時段。
       if (!e.response) {
-        showToast("沒有收到伺服器回應，可能已經刪除了；請等清單更新後，再決定要不要重刪", "error", 8000);
+        showToast(MAYBE_DELETED, "error", 8000);
         setUnconfirmed(true);
         refresh();
         return;
