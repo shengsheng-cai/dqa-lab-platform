@@ -91,13 +91,16 @@ export default function NewScheduleModal({ standardsTree, sopIdMap, initialCondi
       setPreview(null);
       return;
     }
+    // 選擇一變，前一次的回應就不算數：它可能比較晚回來，蓋掉目前選擇的預估時間
+    let cancelled = false;
     const conditions = form.conditions.join(",");
     setPreviewing(true);
     api
       .get("/api/schedules/preview", { params: { conditions } })
-      .then((r) => setPreview(r.data))
-      .catch(() => setPreview(null))
-      .finally(() => setPreviewing(false));
+      .then((r) => { if (!cancelled) setPreview(r.data); })
+      .catch(() => { if (!cancelled) setPreview(null); })
+      .finally(() => { if (!cancelled) setPreviewing(false); });
+    return () => { cancelled = true; };
   }, [form.conditions]);
 
   function findStd(sop_id) {

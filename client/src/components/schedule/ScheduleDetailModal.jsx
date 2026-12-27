@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import api from "../../api";
 import { useToast } from "../useToast";
 import ConfirmModal from "../ConfirmModal";
@@ -141,14 +141,18 @@ export default function ScheduleDetailModal({ schedule, schedules = [], role, de
   const noteUnchanged = note === (schedule.note || "");
   const previewConditions = schedule.conditions?.join(",") || "";
 
+  // 只認最後一次預覽：換設備後，前一台的結果可能比較晚回來，蓋掉目前選的那台
+  const latestPreview = useRef(0);
   const fetchPreview = useCallback(() => {
     if (!isPending) return;
     if (!previewConditions) return;
+    const current = ++latestPreview.current;
+    const isStale = () => current !== latestPreview.current;
     setPreviewState(s => ({ ...s, loading: true }));
     api
       .get("/api/schedules/preview", { params: { conditions: previewConditions, device_id: deviceId || undefined } })
-      .then((r) => setPreviewState({ data: r.data, loading: false, updatedAt: new Date() }))
-      .catch(() => setPreviewState(s => ({ ...s, data: null, loading: false })));
+      .then((r) => { if (!isStale()) setPreviewState({ data: r.data, loading: false, updatedAt: new Date() }); })
+      .catch(() => { if (!isStale()) setPreviewState(s => ({ ...s, data: null, loading: false })); });
   }, [deviceId, isPending, previewConditions]);
 
   useEffect(() => {
