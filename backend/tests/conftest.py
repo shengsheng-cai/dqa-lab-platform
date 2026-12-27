@@ -1,4 +1,5 @@
 """共用 pytest fixtures"""
+import asyncio
 import uuid
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.device_state import DeviceStateManager
 from app.models import Base, User, configure_engine, make_session_factory
+from app.simulator import data_simulator
 
 
 def _make_memory_db():
@@ -160,6 +162,7 @@ def lab(patched_session, monkeypatch):
     要補進下面的清單，漏掉的那個會寫進真實的 aicm.db。
     """
     from app.devices import router as devices_router
+    from app.fixtures import router as fixtures_router
     from app.schedules import router as schedules_router
     from app.sop import router as sop_router
 
@@ -170,7 +173,7 @@ def lab(patched_session, monkeypatch):
         monkeypatch.setattr(f"app.{module}.push_message", _no_push)
     with patched_session(
         "app.schedule_service", "app.sop", "app.device_state", "app.utils",
-        "app.schedules", "app.devices", "app.simulator",
+        "app.schedules", "app.devices", "app.simulator", "app.fixtures",
     ) as Session:
         states = DeviceStateManager({
             device_id: {"status": "IDLE", "temperature": 25.0, "humidity": 55.0}
@@ -187,6 +190,38 @@ def lab(patched_session, monkeypatch):
         app.include_router(sop_router)
         app.include_router(devices_router)
         app.include_router(schedules_router)
+        app.include_router(fixtures_router)
         app.state.DEVICE_STATE = states
         app.state.AICM_CACHE = states
         yield TestClient(app), Session, states
+
+
+class _TickDone(Exception):
+    """模擬器跑完一輪、準備睡一秒時丟出來，讓測試停在這裡。"""
+
+
+@pytest.fixture()
+def simulator_tick(monkeypatch):
+    """回傳 (跑一輪真的模擬器迴圈, 這段期間推播的內容)。"""
+    pushed: list[str] = []
+
+    async def _record_push(text):
+        pushed.append(text)
+
+    async def _no_wait(seconds):
+        if seconds == 1:
+            raise _TickDone
+
+    async def _one_tick(states):
+        with pytest.raises(_TickDone):
+            await data_simulator(states)
+        # 推播是另外開的工作，等它們跑完才看得到有沒有推
+        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+
+    def tick(states):
+        with monkeypatch.context() as patch:
+            patch.setattr("app.simulator.asyncio.sleep", _no_wait)
+            asyncio.run(_one_tick(states))
+
+    monkeypatch.setattr("app.simulator.push_message", _record_push)
+    return tick, pushed

@@ -20,7 +20,6 @@ from sqlalchemy import event
 from app.models import DeviceData, Schedule, ScheduleStatus, SopExecution, StepRecord, User
 from app.reports import _fetch_execution_data
 from app.schedule_service import ScheduleStartActor, start_schedule
-from app.simulator import data_simulator
 from app.sop import _create_execution_id_db
 from app.utils import _now_utc_naive
 
@@ -70,37 +69,6 @@ def _cool_down(states):
     """降溫走完、回到待機（正式環境由模擬器做這一步）。"""
     result = asyncio.run(states.advance(DEVICE, temperature=25.0, complete=True))
     assert result.after["status"] == "IDLE"
-
-
-class _TickDone(Exception):
-    """模擬器跑完一輪、準備睡一秒時丟出來，讓測試停在這裡。"""
-
-
-@pytest.fixture()
-def simulator_tick(monkeypatch):
-    """回傳 (跑一輪真的模擬器迴圈, 這段期間推播的內容)。"""
-    pushed: list[str] = []
-
-    async def _record_push(text):
-        pushed.append(text)
-
-    async def _no_wait(seconds):
-        if seconds == 1:
-            raise _TickDone
-
-    async def _one_tick(states):
-        with pytest.raises(_TickDone):
-            await data_simulator(states)
-        # 推播是另外開的工作，等它們跑完才看得到有沒有推
-        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
-
-    def tick(states):
-        with monkeypatch.context() as patch:
-            patch.setattr("app.simulator.asyncio.sleep", _no_wait)
-            asyncio.run(_one_tick(states))
-
-    monkeypatch.setattr("app.simulator.push_message", _record_push)
-    return tick, pushed
 
 
 def _almost_done(states):
