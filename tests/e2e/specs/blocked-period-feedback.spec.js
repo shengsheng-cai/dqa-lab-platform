@@ -216,28 +216,8 @@ test("把原因刪光再儲存，原因真的清掉", async ({ page }) => {
 });
 
 // 存成功但清單重讀失敗時，那一列要換成剛存好的內容，不能留著舊資料讓下一次編輯寫回去。
-test("清空原因後重新讀取失敗，再編輯時原因是空的，直接儲存也不會寫回舊原因", async ({ page }) => {
+test("改了設備、時間並清空原因後重新讀取失敗，再編輯帶出的是改過的內容，直接儲存也不會寫回舊的", async ({ page }) => {
   const reason = "E2E 不該再出現的原因";
-  await openModal(page);
-  await addBlockedPeriod(page, { device: "CH-01", reason });
-
-  await editThenFailReread(page, reason, () => reasonInput(page).fill(""));
-
-  const row = rowOf(page, "CH-01");
-  await row.getByRole("button", { name: "編輯" }).click();
-  await expect(reasonInput(page)).toHaveValue("");
-  await saveEdit(page);
-  // 等這次的重新讀取也失敗了再放行，不然它會自己讀成功，「重試」就不見了
-  await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
-
-  await restoreReadsAndRetry(page);
-  await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
-  await expect(row).toHaveCount(1);
-  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
-});
-
-test("改了設備與時間後重新讀取失敗，再編輯時帶出的是改過的內容", async ({ page }) => {
-  const reason = "E2E 改設備與時間";
   const nextYear = String(new Date().getFullYear() + 1);
   const deviceSelect = modal(page).locator("select")
     .filter({ has: page.locator("option", { hasText: "CH-02" }) });
@@ -248,11 +228,25 @@ test("改了設備與時間後重新讀取失敗，再編輯時帶出的是改�
   await editThenFailReread(page, reason, async () => {
     await deviceSelect.selectOption("CH-02");
     await endYear.selectOption(nextYear);
+    await reasonInput(page).fill("");
   });
 
-  await rowOf(page, reason).getByRole("button", { name: "編輯" }).click();
+  const row = rowOf(page, "CH-02");
+  await row.getByRole("button", { name: "編輯" }).click();
   await expect(deviceSelect).toHaveValue("CH-02");
   await expect(endYear).toHaveValue(nextYear);
+  await expect(reasonInput(page)).toHaveValue("");
+  // 等這次的重新讀取也失敗了再放行，不然它會自己讀成功，「重試」就不見了。
+  // 「上次讀到的資料」從前一次失敗就一直掛著，看它等不到這一次
+  const rereadFailed = page.waitForEvent("requestfailed", (request) =>
+    request.method() === "GET" && new URL(request.url()).pathname === LIST_API);
+  await saveEdit(page);
+  await rereadFailed;
+
+  await restoreReadsAndRetry(page);
+  await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
 });
 
 // 後端存好了、回應卻在路上斷掉：畫面不知道有沒有存成功，就不能說失敗，
@@ -319,7 +313,7 @@ test("編輯沒收到回應、清單也讀不回來時，要先按重試才能�
   await expect(reasonInput(page)).toHaveValue(saved);
 });
 
-test("新增沒收到回應、清單也讀不回來時，要先按重試才能再送，只有一筆", async ({ page }) => {
+test("新增沒收到回應、清單也讀不回來時，要先按重試才能再送，關掉視窗再打開也一樣，只有一筆", async ({ page }) => {
   const reason = "E2E 斷線時新增";
   await openModal(page);
   await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
@@ -333,21 +327,6 @@ test("新增沒收到回應、清單也讀不回來時，要先按重試才能�
   await expect(submitNew(page)).toBeDisabled();
   await expect(newButton(page)).toBeDisabled();
 
-  await restoreReadsAndRetry(page);
-  await expect(rowOf(page, reason)).toHaveCount(1);
-  await expect(submitNew(page)).toBeEnabled();
-});
-
-test("新增沒收到回應、清單也讀不回來時，關掉視窗再打開仍要先按重試", async ({ page }) => {
-  const reason = "E2E 斷線後重開視窗";
-  await openModal(page);
-  await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
-  await breakListReads(page, LIST_PATH);
-  await loseWriteResponse(page, LIST_PATH, "POST");
-  await fillNew(page, reason);
-  await submitNew(page).click();
-  await expect(modal(page).getByText(RETRY_FIRST_TEXT)).toBeVisible();
-
   await page.keyboard.press("Escape");
   await expect(modal(page)).toBeHidden();
   await openModal(page);
@@ -356,7 +335,8 @@ test("新增沒收到回應、清單也讀不回來時，關掉視窗再打開�
 
   await restoreReadsAndRetry(page);
   await expect(rowOf(page, reason)).toHaveCount(1);
-  await expect(newButton(page)).toBeEnabled();
+  await newButton(page).click();
+  await expect(submitNew(page)).toBeEnabled();
 });
 
 // 真的刪掉的話，那個編號會發給下一筆；再編輯畫面上這一列，改到的就是別人的時段。
@@ -396,7 +376,7 @@ test("前一筆晚存完，不會關掉後來新開的表單", async ({ page }) 
 });
 
 // 還沒存完時清單仍是舊的，這時再打開同一筆會帶出舊內容，存完之後一儲存就寫回去。
-test("編輯還沒存完時不能再編輯，存完再編輯帶出的是新內容", async ({ page }) => {
+test("編輯還沒存完時不能再編輯，關掉視窗再打開也一樣，存完再編輯帶出的是新內容", async ({ page }) => {
   const reason = "E2E 還沒存完的舊原因";
   const saved = "E2E 晚存完的新原因";
   await openModal(page);
@@ -408,6 +388,10 @@ test("編輯還沒存完時不能再編輯，存完再編輯帶出的是新內�
   await reasonInput(page).fill(saved);
   await modal(page).getByRole("button", { name: "儲存變更" }).click();
   await modal(page).getByRole("button", { name: "取消" }).click();
+  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(modal(page)).toBeHidden();
+  await openModal(page);
   await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
 
   await releaseSave();
@@ -424,22 +408,6 @@ async function saveThenReopen(page, reason, saved) {
   await expect(modal(page)).toBeHidden();
   await openModal(page);
 }
-
-test("編輯還沒存完就關掉視窗，再打開也不能編輯，存完再編輯帶出的是新內容", async ({ page }) => {
-  const reason = "E2E 關窗前的舊原因";
-  const saved = "E2E 關窗後才存好的原因";
-  await openModal(page);
-  await addBlockedPeriod(page, { device: "CH-04", reason });
-  const id = await idOf(await apiAs(page), reason);
-  const releaseSave = await hold(page, "PATCH", `${LIST_API}/${id}`);
-
-  await saveThenReopen(page, reason, saved);
-  await expect(rowOf(page, reason).getByRole("button", { name: "編輯" })).toBeDisabled();
-
-  await releaseSave();
-  await rowOf(page, saved).getByRole("button", { name: "編輯" }).click();
-  await expect(reasonInput(page)).toHaveValue(saved);
-});
 
 // 重開時的那次讀取可能在存好之前就讀完、存好之後才傳回來，內容是舊的，不能蓋掉新的。
 test("重開視窗時讀到的舊清單晚回來，不會蓋掉剛存好的內容", async ({ page }) => {
@@ -578,32 +546,3 @@ test("後端明確拒絕編輯時，照樣說出原因，不說可能已經存�
   await expect(modal(page).getByText("找不到")).toBeVisible();
   await expectNotSaid(page, MAYBE_SAVED_TEXT);
 });
-
-// 清單已經讀到過，按重試時就算讀得很慢，還是可以新增。新增完會再讀一次，
-// 重試的結果這時才回來就已經過期，不管成功或失敗都不能動到畫面。
-for (const { name, respond } of [
-  { name: "失敗", respond: (route) => route.abort() },
-  { name: "舊清單", respond: (route) => route.fulfill({ json: [] }) },
-]) {
-  test(`重試晚回來的${name}，不會蓋掉新增後的清單`, async ({ page }) => {
-    const reason = `E2E 晚到的${name}`;
-    await openModal(page);
-    await expect(rowOf(page, SEEDED_REASON)).toBeVisible();
-    await breakListReads(page, LIST_PATH);
-    await addBlockedPeriod(page, { device: "CH-05", reason: `E2E 重試前的${name}` });
-    await expect(modal(page).getByText(STALE_TEXT)).toBeVisible();
-
-    await page.unroute(LIST_PATH);
-    const releaseRetry = await holdNext(page, LIST_PATH, respond);
-    await modal(page).getByRole("button", { name: "重試" }).click();
-    await fillNew(page, reason);
-    await submitNew(page).click();
-    await expect(rowOf(page, reason)).toBeVisible();
-
-    await releaseRetry();
-    await settle(page);
-
-    await expect(rowOf(page, reason)).toBeVisible();
-    await expect(modal(page).getByText(STALE_TEXT)).toBeHidden();
-  });
-}

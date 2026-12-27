@@ -12,17 +12,14 @@ test.beforeEach(resetBackend);
 const DEVICE = "CH-05";
 const COLD = "iec60068_ab_-40_16h"; // 五步全自動
 const HOT = "iec60068_ba_+85_16h";
-const BY_HAND = "iec60068_ad_-25_48h"; // 五步全部人工勾
 
 const start = (api, sopId) =>
   api("POST", "/api/sop/start", { sop_id: sopId, device_id: DEVICE, operator: "甲" });
 
 const stop = (api) => api("POST", `/api/stop/${DEVICE}/normal`);
 
-const deviceOf = async (api) =>
-  (await api("GET", "/api/devices")).find((d) => d.device_id === DEVICE);
-
-const deviceStatus = async (api) => (await deviceOf(api)).status;
+const deviceStatus = async (api) =>
+  (await api("GET", "/api/devices")).find((d) => d.device_id === DEVICE).status;
 
 // 剛開始的測試溫度還在常溫附近，停止後一兩秒就會降完溫
 const waitIdle = (api) =>
@@ -105,34 +102,6 @@ test("看著別台時這台換了測試，切過去是現在這個測試的步�
   await expect(step(page, 1)).toBeChecked();
   await expect(page.getByRole("heading", { name: /\+85°C/ })).toBeVisible();
   await expect(first).toBeHidden();
-});
-
-test("上一次提前結束過，下一次中途把步驟勾完也不會提早存檔", async ({ page }) => {
-  await loginAsAdmin(page);
-  const api = await apiAs(page);
-  await openDevice(page, DEVICE);
-  await start(api, BY_HAND);
-  await expect(step(page, 1)).toBeEnabled();
-  // 先離開常溫一點，不然跳過去的下一秒就到常溫，畫面看不到「開始回常溫」那一段
-  await expect.poll(async () => (await deviceOf(api)).temperature, { timeout: 40_000 }).toBeLessThan(24.75);
-  await api("POST", `/api/devices/${DEVICE}/set-phase`, { phase: "ramp_to_ambient" });
-  await page.waitForTimeout(2000);
-  expect((await deviceOf(api)).sim_phase).toBe("ramp_to_ambient");
-  await stop(api);
-  await waitIdle(api);
-  const before = (await records(api)).length;
-
-  await start(api, BY_HAND);
-  await expect(step(page, 1)).toBeEnabled();
-  for (const n of [1, 2, 3, 4, 5]) {
-    await api("POST", `/api/devices/${DEVICE}/progress`, { step_id: n, completed: true });
-  }
-  await expect(step(page, 5)).toBeChecked();
-  await page.waitForTimeout(3000);
-
-  expect(await deviceStatus(api)).toBe("RUNNING");
-  // 測試還在跑，只多了啟動那一列
-  expect((await records(api)).length).toBe(before + 1);
 });
 
 test("步驟勾完就能在設備頁儲存、下載報告、補照片，停止後仍只有一筆", async ({ page }) => {

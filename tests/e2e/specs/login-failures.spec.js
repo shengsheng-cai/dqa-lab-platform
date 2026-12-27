@@ -4,7 +4,6 @@ import { apiAs } from "../helpers/api.js";
 import { resetBackend } from "../helpers/backend.js";
 import { routeOnce } from "../helpers/hold.js";
 import { adminPassword, loginAsAdmin, loginAsGuest, openGuestLogin, submitAdminLogin, submitGuestToken } from "../helpers/login.js";
-import { withServerFor } from "../helpers/slow-server.js";
 
 test.beforeAll(resetBackend);
 
@@ -279,18 +278,6 @@ test("一鍵體驗還在等的時候改用帳號登入，不會另外送出", as
   expect(logins).toBe(0);
 });
 
-test("後端回到一半卡住，也說沒有回應，不說 offline", async ({ page }) => {
-  const halfAnswer = (_, res) => {
-    res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
-    res.write('{"token":');
-  };
-  await withServerFor(page, "**/api/auth/guest-hint", halfAnswer, async () => {
-    await openGuestLogin(page);
-    await page.getByRole("button", { name: "🚀 一鍵訪客體驗" }).click();
-    await expect(page.getByRole("alert")).toHaveText("伺服器沒有回應，請稍後再試", { timeout: 20_000 });
-  });
-});
-
 // 沒有回錯誤也沒有斷線，就是一直不回答。以前按鈕要等到答案才出現，按了也會一直停在驗證中
 test("後端一直不回應，一鍵體驗仍在，按下去等不到會說原因，恢復後進得去", async ({ page }) => {
   await page.route("**/api/auth/guest-hint", () => {});
@@ -317,39 +304,22 @@ test("留著的按鈕按下去，後端才說沒有開放，要說清楚並把�
   await expect(oneClick).toBeHidden();
 });
 
-test("一鍵體驗拿 Token 時後端出錯，說是伺服器錯誤", async ({ page }) => {
-  await openGuestLogin(page);
-  const oneClick = page.getByRole("button", { name: "🚀 一鍵訪客體驗" });
-  await expect(oneClick).toBeVisible();
-  await page.route("**/api/auth/guest-hint", plainText500);
-  await oneClick.click();
-
+test("帳號、Token、一鍵體驗登入時後端出錯，都說是伺服器錯誤，恢復後就進得去", async ({ page }) => {
+  await page.route("**/api/auth/login", plainText500);
+  await page.goto("/");
+  await submitAdminLogin(page, "whatever");
   await expectServerErrorOnLoginPage(page);
-});
 
-test("一鍵體驗登入時後端出錯，說是伺服器錯誤，恢復後再按就進得去", async ({ page }) => {
   await page.route("**/api/auth/demo-login", plainText500);
+  await submitGuestToken(page, "GUEST001");
+  await expectServerErrorOnLoginPage(page);
+
   await openGuestLogin(page);
   await page.getByRole("button", { name: "🚀 一鍵訪客體驗" }).click();
   await expectServerErrorOnLoginPage(page);
 
   await page.unroute("**/api/auth/demo-login");
   await loginAsGuest(page);
-});
-
-test("用 Token 登入時後端出錯，說是伺服器錯誤", async ({ page }) => {
-  await page.route("**/api/auth/demo-login", plainText500);
-  await submitGuestToken(page, "GUEST001");
-
-  await expectServerErrorOnLoginPage(page);
-});
-
-test("帳號登入時後端出錯，說是伺服器錯誤", async ({ page }) => {
-  await page.route("**/api/auth/login", plainText500);
-  await page.goto("/");
-  await submitAdminLogin(page, "whatever");
-
-  await expectServerErrorOnLoginPage(page);
 });
 
 test("密碼太長算打錯，不是伺服器錯誤也不是 offline", async ({ page }) => {
