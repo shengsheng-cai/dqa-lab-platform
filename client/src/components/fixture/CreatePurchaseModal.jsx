@@ -3,8 +3,9 @@ import api from "../../api";
 import { useToast } from "../useToast";
 import ModalShell from "./ModalShell";
 import { inputStyle } from "./modalStyles";
+import { FieldLoadError } from "../ListState";
 
-export default function CreatePurchaseModal({ fixtures, preFill, onClose, onSubmit }) {
+export default function CreatePurchaseModal({ fixtures, fixturesError, onRetryFixtures, preFill, onClose, onSubmit }) {
   const { showToast } = useToast();
   const [fixtureId, setFixtureId] = useState(preFill ? String(preFill.id) : "");
   const [quantity, setQuantity] = useState(preFill ? String(preFill.shortage || 1) : "1");
@@ -104,6 +105,9 @@ export default function CreatePurchaseModal({ fixtures, preFill, onClose, onSubm
         ))}
       </select>
     </div>
+    {fixturesError && (
+      <FieldLoadError label="治具" error={fixturesError} onRetry={onRetryFixtures} />
+    )}
 
     <div>
       <div style={labelStyle}>採購數量 *</div>

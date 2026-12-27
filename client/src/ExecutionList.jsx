@@ -5,7 +5,7 @@ import { downloadOrFail, buildReportFilename } from "./utils/download";
 import { formatLocal } from "./utils/timezone";
 import { useToast } from "./components/useToast";
 import { describeLoadError } from "./utils/loadError";
-import { ListState, StaleBanner } from "./components/ListState";
+import { ListState, StaleBanner, UnknownStat } from "./components/ListState";
 import { btnRowAction, fontMono, rowActions } from "./styles/common";
 
 function fmtDatetime(str) {
@@ -78,7 +78,11 @@ export default function ExecutionList({ active, role }) {
     <div style={{ backgroundColor: "#0d1117", color: "#cdd9e5", height: "100%", overflowY: "auto", padding: "20px 24px", boxSizing: "border-box" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: "1px solid #30363d", paddingBottom: 14, marginBottom: 20 }}>
         <span style={{ color: "#58a6ff", fontWeight: 700, fontSize: 18 }}>📋 執行紀錄</span>
-        <span style={{ fontSize: 11, padding: "1px 8px", borderRadius: 10, background: "#21262d", color: "#8b949e" }}>{executions.length} 筆</span>
+        <span style={{ fontSize: 11, padding: "1px 8px", borderRadius: 10, background: "#21262d", color: "#8b949e" }}>
+          {loadError && executions.length === 0
+            ? <UnknownStat label="執行紀錄筆數" error={loadError} />
+            : `${executions.length} 筆`}
+        </span>
       </div>
       {loadError && executions.length > 0 && (
         <StaleBanner error={loadError} onRetry={fetchList} />

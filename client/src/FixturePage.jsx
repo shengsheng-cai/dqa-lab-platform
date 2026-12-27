@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, Fragment } from "react";
 import api from "./api";
 import { downloadOrFail } from "./utils/download";
 import { describeLoadError } from "./utils/loadError";
-import { ListState, ListStateRow, StaleBanner } from "./components/ListState";
+import { FieldLoadError, ListState, ListStateRow, StaleBanner, UnknownStat } from "./components/ListState";
 import { formatLocal, parseUTC, parseDateOnlyLocal } from "./utils/timezone";
 import { isNonnegativeInteger } from "./utils/validation";
 import { useToast } from "./components/useToast";
@@ -159,6 +159,8 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
   const [invLogRefreshKey, setInvLogRefreshKey] = useState(0);
   const [deleteFixtureTarget, setDeleteFixtureTarget] = useState(null);
   const canOperate = role === "admin";
+  // 手上一種治具都沒有、而且是讀取失敗造成的。有舊資料時不算，那時由總表上方的橫幅說明
+  const fixturesUnreadError = fixtures.length === 0 ? loadErrors.fixtures : "";
   const [sortKey, setSortKey] = useState("interface_type");
   const [sortDir, setSortDir] = useState("asc");
   const handleSort = (key) => {
@@ -285,7 +287,11 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
     >
       <div style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 18, fontWeight: 700, color: C.textPrimary }}>治具管理</div>
-        <div style={{ fontSize: 12, color: C.textMuted, marginTop: 2 }}>共 {fixtures.length} 種治具</div>
+        <div style={{ fontSize: 12, color: C.textMuted, marginTop: 2 }}>
+          {fixturesUnreadError
+            ? <UnknownStat label="治具種類數" error={fixturesUnreadError} />
+            : `共 ${fixtures.length} 種治具`}
+        </div>
       </div>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 14, alignItems: "center" }}>
@@ -477,7 +483,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
                   <ListStateRow
                     colSpan={canOperate ? 14 : 13}
                     loading={loading}
-                    error={fixtures.length === 0 ? loadErrors.fixtures : ""}
+                    error={fixturesUnreadError}
                     empty="無符合資料"
                     onRetry={fetchAll}
                   />
@@ -769,7 +775,7 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
             ))}
           </div>
           {recordsSubTab === "damaged" && <DamagedList />}
-          {recordsSubTab === "inv_log" && <InventoryLogTab refreshKey={invLogRefreshKey} allFixtures={fixtures} onChanged={refreshAfterMutation} />}
+          {recordsSubTab === "inv_log" && <InventoryLogTab refreshKey={invLogRefreshKey} allFixtures={fixtures} fixturesError={fixturesUnreadError} onRetryFixtures={fetchAll} onChanged={refreshAfterMutation} />}
           <div style={{ marginTop: 24, borderTop: `1px solid ${C.border}`, paddingTop: 16 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: C.textMuted, marginBottom: 12, letterSpacing: "0.03em" }}>採購清單</div>
             <PurchaseTab
@@ -803,6 +809,8 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
       {showLoanModal && (
         <LoanModal
           fixtures={fixtures}
+          fixturesError={fixturesUnreadError}
+          onRetryFixtures={fetchAll}
           onClose={() => setShowLoanModal(false)}
           onSubmit={() => {
             setShowLoanModal(false);
@@ -833,6 +841,8 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
       {showPurchaseModal && (
         <CreatePurchaseModal
           fixtures={fixtures}
+          fixturesError={fixturesUnreadError}
+          onRetryFixtures={fetchAll}
           preFill={purchasePreFill}
           onClose={() => { setShowPurchaseModal(false); setPurchasePreFill(null); }}
           onSubmit={() => {
@@ -845,6 +855,9 @@ export default function FixturePage({ active, role, onFixtureChanged }) {
       {showStocktakeModal && (
         <StocktakeModal
           fixtures={fixtures}
+          fixturesLoading={loading}
+          fixturesError={fixturesUnreadError}
+          onRetryFixtures={fetchAll}
           onClose={() => setShowStocktakeModal(false)}
           onComplete={() => {
             setShowStocktakeModal(false);
@@ -989,7 +1002,7 @@ function InventoryLogEdits({ edits }) {
 }
 
 /** rows 一定要給整批：篩選（isShown）只決定看得到哪幾列，編輯與儲存都以整批為準，不然被篩掉的變更會漏存。 */
-function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
+function BatchTable({ rows, isShown, setLogs, allFixtures, fixturesError, onRetryFixtures, onChanged }) {
   const { showToast } = useToast();
   const [editMode, setEditMode] = useState(false);
   const [drafts, setDrafts] = useState({});
@@ -1200,6 +1213,12 @@ function BatchTable({ rows, isShown, setLogs, allFixtures, onChanged }) {
           </tbody>
         </table>
       </div>
+      {/* 新增好幾筆時每一筆的選單都是空的，原因在表格下方講一次就好 */}
+      {editMode && newRows.length > 0 && fixturesError && (
+        <div style={{ padding: "16px 12px 8px" }}>
+          <FieldLoadError label="治具" error={fixturesError} onRetry={onRetryFixtures} />
+        </div>
+      )}
     </div>
   );
 }
@@ -1241,7 +1260,7 @@ function DeleteBatchModal({ count, deleting, onConfirm, onCancel }) {
   );
 }
 
-function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
+function InventoryLogTab({ refreshKey, allFixtures, fixturesError, onRetryFixtures, onChanged }) {
   const { showToast } = useToast();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1320,7 +1339,11 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
           onChange={(e) => setFilterFixture(e.target.value)}
           style={{ padding: "5px 10px", borderRadius: 5, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontSize: 12, width: 180 }}
         />
-        <span style={{ fontSize: 12, color: C.textMuted }}>{batchKeys.length} 次盤點 · 共 {logs.length} 筆</span>
+        <span style={{ fontSize: 12, color: C.textMuted }}>
+          {loadError && logs.length === 0
+            ? <UnknownStat label="盤點紀錄筆數" error={loadError} />
+            : `${batchKeys.length} 次盤點 · 共 ${logs.length} 筆`}
+        </span>
       </div>
       {loading || batchKeys.length === 0 ? (
         <ListState
@@ -1369,7 +1392,7 @@ function InventoryLogTab({ refreshKey, allFixtures, onChanged }) {
               <span style={{ color: C.textMuted, fontSize: 12 }}>{isOpen ? "▲" : "▼"}</span>
             </div>
             <div id={`stocktake-batch-${i}`}>
-              {isOpen && <BatchTable rows={allBatchRows} isShown={matchesFilter} setLogs={setLogs} allFixtures={allFixtures} onChanged={onChanged} />}
+              {isOpen && <BatchTable rows={allBatchRows} isShown={matchesFilter} setLogs={setLogs} allFixtures={allFixtures} fixturesError={fixturesError} onRetryFixtures={onRetryFixtures} onChanged={onChanged} />}
             </div>
           </div>
         );

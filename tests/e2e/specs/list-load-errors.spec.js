@@ -4,6 +4,13 @@ import { loginAsAdmin, loginAsGuest } from "../helpers/login.js";
 
 test.beforeAll(resetBackend);
 
+/** 讓治具清單讀不到，呼叫回傳的函式才恢復。 */
+async function breakFixtureList(page) {
+  let broken = true;
+  await page.route("**/api/fixtures/", (route) => (broken ? route.abort() : route.continue()));
+  return () => { broken = false; };
+}
+
 // 讀取失敗以前一律顯示成「尚無○○」，使用者分不出是真的沒資料、沒權限，還是後端掛了。
 // 訪客 Token 那張最嚴重：讀不到會寫「點擊『+ 生成』建立第一個」，等於在故障時
 // 請管理者再發一把憑證。這支盯的是這幾張表與選單在失敗時說的是實話。
@@ -20,6 +27,9 @@ test.describe("列表讀取失敗時說得出原因", () => {
     await expect(page.getByText("連不到伺服器")).toBeVisible();
     await expect(page.getByRole("button", { name: "重試" })).toBeVisible();
     await expect(page.getByText("尚無執行紀錄")).toBeHidden();
+    // 標題旁的筆數也不能寫 0，那等於說真的一筆都沒有
+    await expect(page.getByLabel("執行紀錄筆數：讀取失敗")).toBeVisible();
+    await expect(page.getByText("0 筆", { exact: true })).toBeHidden();
   });
 
   test("稽核紀錄：訪客看到的是沒有權限，不是沒有紀錄", async ({ page }) => {
@@ -136,6 +146,99 @@ test.describe("列表讀取失敗時說得出原因", () => {
     const dialog = page.getByRole("dialog", { name: "借出登記" });
     await expect(dialog.getByText("連不到伺服器")).toBeVisible();
     await expect(dialog.getByRole("button", { name: "重試" })).toBeVisible();
+  });
+
+  test("借出視窗的治具選單：讀不到時說出原因，重試後選得到治具", async ({ page }) => {
+    await loginAsAdmin(page);
+    const restore = await breakFixtureList(page);
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+    await page.getByRole("button", { name: "+ 借出登記" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "借出登記" });
+    await expect(dialog.getByText("治具載入失敗：連不到伺服器")).toBeVisible();
+
+    restore();
+    await dialog.getByRole("button", { name: "重試" }).click();
+    await expect(dialog.getByRole("option", { name: /（可借 \d+）/ })).not.toHaveCount(0);
+    await expect(dialog.getByText("治具載入失敗")).toBeHidden();
+  });
+
+  test("採購單的治具選單：讀不到時說出原因，重試後選得到治具", async ({ page }) => {
+    await loginAsAdmin(page);
+    const restore = await breakFixtureList(page);
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+    await page.getByRole("button", { name: "記錄", exact: true }).click();
+    await page.getByRole("button", { name: "+ 新增採購單" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "新增採購單" });
+    await expect(dialog.getByText("治具載入失敗：連不到伺服器")).toBeVisible();
+
+    restore();
+    await dialog.getByRole("button", { name: "重試" }).click();
+    await expect(dialog.getByRole("option", { name: /可借 \d+/ })).not.toHaveCount(0);
+    await expect(dialog.getByText("治具載入失敗")).toBeHidden();
+  });
+
+  test("盤點批次新增一筆：治具讀不到時說出原因，重試後選得到、編輯中的那筆還在", async ({ page }) => {
+    await loginAsAdmin(page);
+    const restore = await breakFixtureList(page);
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+    await page.getByRole("button", { name: "記錄", exact: true }).click();
+    await page.getByRole("button", { name: "盤點紀錄", exact: true }).click();
+    await page.getByRole("button", { name: "編輯", exact: true }).click();
+    await page.getByRole("button", { name: "＋ 新增一筆" }).click();
+
+    const batch = page.locator("#stocktake-batch-0");
+    await expect(batch.getByText("治具載入失敗：連不到伺服器")).toBeVisible();
+
+    restore();
+    await batch.getByRole("button", { name: "重試" }).click();
+    await expect(batch.getByRole("option", { name: "HDMI / 2.1" })).toHaveCount(1);
+    await expect(batch.getByText("治具載入失敗")).toBeHidden();
+  });
+
+  test("月盤點：讀不到治具時不說成都借出去了，重試後可以盤", async ({ page }) => {
+    await loginAsAdmin(page);
+    const restore = await breakFixtureList(page);
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+    await page.getByRole("button", { name: "📋 開始月盤點" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "月盤點" });
+    await expect(dialog.getByText("連不到伺服器")).toBeVisible();
+    await expect(dialog.getByText("沒有可盤點的項目")).toBeHidden();
+    await expect(dialog.getByText("本次盤點涵蓋")).toBeHidden();
+    await expect(dialog.getByRole("button", { name: "完成盤點" })).toBeDisabled();
+
+    restore();
+    await dialog.getByRole("button", { name: "重試" }).click();
+    await expect(dialog.getByText(/本次盤點涵蓋 [1-9]\d* 種/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "完成盤點" })).toBeEnabled();
+  });
+
+  test("治具頁標題：讀不到時不寫「共 0 種治具」", async ({ page }) => {
+    await loginAsAdmin(page);
+    await breakFixtureList(page);
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+
+    await expect(page.getByLabel("治具種類數：讀取失敗")).toBeVisible();
+    await expect(page.getByText("共 0 種治具")).toBeHidden();
+  });
+
+  test("盤點紀錄：讀不到時不寫「0 次盤點」", async ({ page }) => {
+    await loginAsAdmin(page);
+    await page.route("**/api/fixtures/inventory-logs", (route) => route.abort());
+
+    await page.getByRole("button", { name: "治具", exact: true }).click();
+    await page.getByRole("button", { name: "記錄", exact: true }).click();
+    await page.getByRole("button", { name: "盤點紀錄", exact: true }).click();
+
+    await expect(page.getByLabel("盤點紀錄筆數：讀取失敗")).toBeVisible();
+    await expect(page.getByText("0 次盤點")).toBeHidden();
   });
 
   test("更新失敗時原本那幾列要留著，並標明是上一次讀到的", async ({ page }) => {

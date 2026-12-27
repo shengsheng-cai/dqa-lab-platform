@@ -10,7 +10,7 @@ import { FieldLoadError } from "../ListState";
 import { DEVICE_IDS } from "../../constants";
 import { C } from "../../styles/theme";
 
-export default function LoanModal({ onClose, onSubmit, fixtures }) {
+export default function LoanModal({ onClose, onSubmit, fixtures, fixturesError, onRetryFixtures }) {
   const { showToast } = useToast();
   const [fixtureId, setFixtureId] = useState("");
   const [borrowerUserId, setBorrowerUserId] = useState("");
@@ -129,6 +129,9 @@ export default function LoanModal({ onClose, onSubmit, fixtures }) {
           </option>
         ))}
     </select>
+    {fixturesError && (
+      <FieldLoadError label="治具" error={fixturesError} onRetry={onRetryFixtures} />
+    )}
     <select
       value={borrowerUserId}
       onChange={(e) => setBorrowerUserId(e.target.value)}

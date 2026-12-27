@@ -2,11 +2,12 @@ import { useState } from "react";
 import api from "../../api";
 import { useToast } from "../useToast";
 import ModalShell from "./ModalShell";
+import { ListState } from "../ListState";
 import { isStocktakeCountable } from "../../utils/fixtureStatus";
 import { invalidCountMessage, stocktakeFailureHint } from "../../utils/stocktakeCorrection";
 import { isNonnegativeInteger } from "../../utils/validation";
 
-export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed }) {
+export default function StocktakeModal({ fixtures, fixturesLoading, fixturesError, onRetryFixtures, onClose, onComplete, onFailed }) {
   const { showToast } = useToast();
   const [actuals, setActuals] = useState({});
   const [loading, setLoading] = useState(false);
@@ -15,6 +16,9 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
   // 但不能靜默丟掉——使用者會以為清單就是全部，盤完得到「差異 0」而誤判庫存都對。
   const active = fixtures.filter(isStocktakeCountable);
   const excluded = fixtures.filter((f) => !isStocktakeCountable(f));
+
+  // 清單還沒讀到時，「0 種」不是盤點結果，不能說成治具都借出去了
+  const listUnread = fixtures.length === 0 && Boolean(fixturesLoading || fixturesError);
 
   // 沒動過的那格就是系統庫存；清空過的是空字串，不能當成沒動過
   const countOf = (f) => actuals[f.id] ?? f.total_quantity;
@@ -57,7 +61,7 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
       footer={
         <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end" }}>
           <span style={{ fontSize: 12, color: "#8b949e", marginRight: "auto" }}>
-            本次盤點涵蓋 {active.length} 種，未納入 {excluded.length} 種
+            {!listUnread && `本次盤點涵蓋 ${active.length} 種，未納入 ${excluded.length} 種`}
           </span>
           <button
             onClick={onClose}
@@ -101,7 +105,9 @@ export default function StocktakeModal({ fixtures, onClose, onComplete, onFailed
       </div>
     )}
 
-    {active.length === 0 && (
+    {listUnread && <ListState loading={fixturesLoading} error={fixturesError} onRetry={onRetryFixtures} />}
+
+    {active.length === 0 && !listUnread && (
       <div style={{
         padding: "18px 10px", textAlign: "center",
         fontSize: 13, color: "#8b949e",
