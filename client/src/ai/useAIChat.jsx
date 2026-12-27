@@ -15,6 +15,8 @@ const META_REGEX = /\n\[META:(\{[^}]*\})\]/g;
 const APPLY_REGEX = /\n?\[APPLY[^\]]*\]/g;
 const S_ID_REGEX = /\[S:[^\]]*\]\s*/g;
 const RECOMMENDED_ID_REGEX = /\n?\[已推薦條件ID:[^\]]*\]/g;
+// 回答停在代碼寫到一半的地方時沒有結尾的 ]，上面幾條都認不出來
+const UNFINISHED_MARKER_REGEX = /\n?\[[A-Z]*(:[^\]\n]*)?$/;
 
 // Extract metadata from streaming response, stripping ALL META blocks from display
 function parseStreamingResponse(fullText) {
@@ -28,6 +30,7 @@ function parseStreamingResponse(fullText) {
   displayText = displayText.replace(APPLY_REGEX, "");
   displayText = displayText.replace(S_ID_REGEX, "");
   displayText = displayText.replace(RECOMMENDED_ID_REGEX, "");
+  displayText = displayText.replace(UNFINISHED_MARKER_REGEX, "");
   return { displayText, metadata };
 }
 
@@ -235,7 +238,7 @@ export default function useAIChat() {
       streamRafRef.current = null;
     }
     abortControllerRef.current?.abort();
-    const text = streamTextRef.current;
+    const { displayText: text } = parseStreamingResponse(streamTextRef.current);
     const elapsed = startTimeRef.current
       ? ((Date.now() - startTimeRef.current) / 1000).toFixed(1)
       : null;

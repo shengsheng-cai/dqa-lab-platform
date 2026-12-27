@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { resetBackend } from "../helpers/backend.js";
 import { loginAsAdmin, loginAsGuest } from "../helpers/login.js";
+import { withServerFor } from "../helpers/slow-server.js";
 
 // 每個測試檔跑之前把後端重來一次，跟其他檔案的狀態完全切開
 test.beforeAll(resetBackend);
@@ -122,4 +123,21 @@ test("訪客拿得到 AI 推薦，但不能一鍵申請（鈕是 disabled）", a
   await expect(applyBtn).toBeVisible();
   await expect(applyBtn).toBeDisabled();
   await expect(page.getByText(/請管理員登入後申請/)).toBeVisible();
+});
+
+// 停在一半時，給系統看的代碼可能剛好也只寫到一半，兩種都不能留在畫面上
+test("AI 回答到一半按停止，留下的內容不能有內部代碼", async ({ page }) => {
+  const stuckHalfway = (_, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.write(`[S:${SOP_ID_1}] ${FAKE_AI_REPLY}\n[APPLY:${SOP_ID_1},iec600`);
+  };
+  await withServerFor(page, "**/api/ai/standards-query-stream", stuckHalfway, async () => {
+    await loginAsAdmin(page);
+    await askAi(page);
+    await page.getByRole("button", { name: "⏹ 停止" }).click();
+
+    await expect(page.getByText("已停止", { exact: true })).toBeVisible();
+    await expect(page.getByText(FAKE_AI_REPLY, { exact: true })).toBeVisible();
+    await expect(page.getByText(/\[(S|APPLY):/)).toHaveCount(0);
+  });
 });
